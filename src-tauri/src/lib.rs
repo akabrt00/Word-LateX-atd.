@@ -14,6 +14,7 @@ mod template_details;
 mod document_metadata;
 mod presentation_edit;
 mod pdf_export;
+mod tectonic_gate;
 #[tauri::command]
 fn initial_project() -> Option<String> {
     let mut args = std::env::args();
@@ -501,7 +502,12 @@ fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<
         return Err("No TeX engine found. Install Tectonic, latexmk with Perl, or MiKTeX pdflatex.".into());
     };
 
-    let out = cmd.current_dir(root_dir).output().map_err(|e| format!("{engine}: {e}"))?;
+    cmd.current_dir(root_dir);
+    let out = if engine == "tectonic" {
+        tectonic_gate::output(&mut cmd, &tools_dir())?
+    } else {
+        cmd.output().map_err(|e| format!("{engine}: {e}"))?
+    };
     let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
     log.push_str(&String::from_utf8_lossy(&out.stderr));
     let mut success = out.status.success();

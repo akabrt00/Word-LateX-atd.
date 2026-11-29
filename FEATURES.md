@@ -45,3 +45,7 @@ Legenda: převzato = nalezeno ve zdroji, ještě ne potvrzeno kompletním živý
 | GitHub synchronizace projektu | Origin akabrt00/Word-LateX-atd.; main a automatický commit/push po dokončených úkolech podle AGENTS.md |
 
 Není tvrzeno, že staticky auditované funkce jsou připraveny k veřejnému vydání. Neověřené části mají vlastní akceptační scénáře v roadmapě.
+
+## BASELINE-003 — 29. 11. 2026
+
+Kompilace dokumentu, snippetu a diffu přes Tectonic koordinuje více instancí Writeru. Při obsazené bráně delší než 120 sekund dostane uživatel chybové hlášení.

@@ -109,3 +109,7 @@ Přijato: vlastní app identifier, keyring service, ikona a verze 0.1.0; vypnout
 ## ADR-006 – MiKTeX bez Perlu
 
 Přijato: fallback pdflatex, dva průchody pro odkazy, skutečný PDF.js náhled. Pro plnou bibliografii použít latexmk a jeho závislosti. -norc/-no-shell-escape, žádný automatický projektový Python. Úplná procesová izolace, timeout a cancel zůstávají samostatnou prací.
+
+## BASELINE-003 — 29. 11. 2026
+
+ADR-018 — Překlady Tectonicu spuštěné Writerem se pro jednoho uživatele řadí za sebe po celý běh procesu. Inicializaci konkrétního formátu nelze ohraničit současným CLI. OS uvolňuje zámek při zavření handle, soubor zůstává pro další čekající. Cena je serializace i při teplé cache. Cizí CLI a osiřelý potomek po pádu rodiče mohou běžet mimo koordinaci.

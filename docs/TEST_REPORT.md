@@ -422,3 +422,7 @@ Rozsah změn: Git remote/tracking, .gitignore, AGENTS.md a související projekt
 - Rust testy a desktopový průchod se pro tento úkol neopakovaly: kód aplikace ani její chování se neměnily; jejich poslední výsledky jsou výše.
 
 Kritérium finálního ověření uploadu: úspěšný běžný git push origin main bez force a shoda git rev-parse HEAD s git ls-remote origin refs/heads/main; tracking větev musí být origin/main. Výsledek GitHub Actions se posuzuje odděleně od úspěchu uploadu.
+
+## BASELINE-003 — 29. 11. 2026
+
+Windows, 29. 11. 2026, základ 9058740, Tectonic 0.17.0+20260731. npm test 28 PASS, npm run check/build PASS, test:workflow 54 PASS s adaptéry. cargo test --locked --manifest-path src-tauri/Cargo.toml dvakrát 56 PASS, 2 FAIL (Perl pro latexpand, Python matplotlib), 14 ignorováno včetně samostatného workeru. scripts/test-tectonic-concurrency.ps1 -Harness <testovací exe scribe_lib> -Cache <připravená cache> ověřil tři studená kola po čtyřech PDF s kontrolou textu a obnovou po chybě. Binárku získat pomocí cargo test --manifest-path src-tauri/Cargo.toml --lib --no-run. Skutečný síťový provoz neměřen; přímý experiment použil --only-cached.

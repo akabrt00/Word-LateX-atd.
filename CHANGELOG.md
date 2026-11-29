@@ -119,3 +119,7 @@ Původní historie Scribe je v docs/upstream/CHANGELOG.md a v Git historii.
 - Vite aktualizován na 8.3.6 po auditovaných zranitelnostech výchozí verze.
 
 Přesné výsledky a omezení ověření: docs/TEST_REPORT.md. Word Mode ani autonomní agent zatím nejsou implementovány.
+
+## BASELINE-003 — 29. 11. 2026
+
+Opraven konflikt zápisu texput.fmt při souběžné kompilaci přes Tectonic z více projektů nebo instancí Writeru.

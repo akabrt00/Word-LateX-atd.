@@ -79,3 +79,7 @@ Nedestruktivní crop/rotate, skupiny obrázků, subcaption, podporované obték�
 Výkon a velké projekty, recovery, plná přístupnost, čistá Windows VM, podepsané MSI/NSIS a updater s vlastními klíči. Kompletní licence/SBOM, ověření značek a dokumentace. Sites projekt analyzovat až po dodání zdrojů.
 
 Časové odhady nepředstírají znalost rozsahu obecného LaTeX parseru. Každý krok má malý měřitelný akceptační scénář, samostatný commit a záznam testů.
+
+## BASELINE-003 — 29. 11. 2026
+
+BASELINE-003 uzavřela regresi souběhu při vytvoření formátu. Úplný offline bundle a zrušení běžící kompilace zůstávají otevřené.
