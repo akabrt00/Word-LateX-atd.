@@ -2230,6 +2230,18 @@ fn free_dir(parent: &Path, name: &str) -> PathBuf {
     dir
 }
 
+/// Whether Windows stores a zip entry as an ordinary file below the project. It reads `x/D:/a.tex` as another drive,
+/// `a.tex:b` as a hidden part of a file and `NUL` as a device.
+fn safe_on_windows(raw: &str) -> bool {
+    raw.split(['/', '\\']).filter(|p| !p.is_empty()).all(|part| {
+        let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| "123456789¹²³".contains(c)));
+        !part.contains([':', '<', '>', '"', '|', '?', '*']) && !part.chars().any(char::is_control)
+            && !["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) && !numbered("COM") && !numbered("LPT")
+            && (part == "." || part == ".." || !part.ends_with(['.', ' ']))
+    })
+}
+
 /// Unpacks a project zip (Overleaf: Menu > Download > Source) into a new folder in `parent`
 /// and returns its path. A single folder wrapping everything is unwrapped.
 fn unzip_project(zip_path: &Path, parent: &Path) -> Result<PathBuf, String> {
@@ -2242,6 +2254,10 @@ fn unzip_project(zip_path: &Path, parent: &Path) -> Result<PathBuf, String> {
         let Some(name) = entry.enclosed_name() else { continue };
         if name.components().any(|c| c.as_os_str() == "__MACOSX") {
             continue;
+        }
+        let shown = entry.name().map(|n| n.into_owned()).unwrap_or_default();
+        if (cfg!(windows) && !safe_on_windows(&shown)) || !name.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            return Err(format!("ZIP obsahuje soubor s názvem, který nejde bezpečně uložit: {shown}"));
         }
         names.push((i, name, entry.is_dir()));
     }
@@ -2260,6 +2276,9 @@ fn unzip_project(zip_path: &Path, parent: &Path) -> Result<PathBuf, String> {
             continue;
         }
         let out = dest.join(&rel);
+        if !out.starts_with(&dest) {
+            return Err("ZIP obsahuje soubor mimo složku projektu.".into());
+        }
         if dir {
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             continue;
@@ -3228,6 +3247,35 @@ mod tests {
         assert!(!base.join("escape.txt").exists());
         // importing again goes into a new folder
         assert_eq!(unzip_project(&zip_path, &base).unwrap(), base.join("My Paper 2"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_zip_never_writes_outside_its_folder() {
+        use std::io::Write as _;
+        let base = std::env::temp_dir().join(format!("scribe-unzip-safe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let make = |name: &str| {
+            let path = base.join("a.zip");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for n in ["main.tex", name] {
+                zip.start_file(n, options).unwrap();
+                zip.write_all(b"x").unwrap();
+            }
+            zip.finish().unwrap();
+            unzip_project(&path, &base)
+        };
+        for bad in ["dir/C:/x/evil.tex", "a/D:/b/../c.tex", "C:evil.tex", "main.tex:hidden.tex", "dir/NUL", "nul.tex", "com1.tex", "a\\D:\\b.tex", "pic?.png", "dot./a.tex"] {
+            assert!(make(bad).is_err(), "{bad}");
+        }
+        // Nothing but the zip itself is left behind.
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1);
+        for good in ["obrázky/Můj graf (1).png", ".latexmkrc", "a.b.c/aux-data.txt", "kapitoly/console.tex"] {
+            assert!(make(good).is_ok(), "{good}");
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 
