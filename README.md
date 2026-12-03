@@ -7,9 +7,13 @@ Zkušební verze jen pro autora. Není to vydání, neaktualizuje se sama a nen�
 3. Ve složce, která se otevře, spusťte **Open-ZIP.cmd** (práce ze ZIPu) nebo **Open-Hybrid-Lab.cmd** (ukázková kapitola).
 4. Na úvodní obrazovce **Importovat projekt…** → **A .zip file** → ZIP z Overleafu → složka. Pak nahoře **Word**.
 
+**Aktualizace ze starší verze:** nejdřív přejmenujte složku `TUL-Writer-Lab` ve vaší domovské složce, jinak se instalace zastaví. Starou smažte, až z ní nebudete nic potřebovat.
+
+Nové: citace a seznam zdrojů na kartě Reference. Návod je v `README.md` nainstalované složky.
+
 Potřeba: Windows 11 a asi 1,5 GB místa. První překlad může trvat minutu. Zkoušejte na kopii práce. Odinstalování: smažte složku `TUL-Writer-Lab`.
 
-SHA-256 spojeného ZIPu: `21b825349cd1bffc75e04a23041cdbc61f9990ced159f673315a199f3003dbde`
+SHA-256 spojeného ZIPu: `4e92d4cb5b4f38501dad8cc20aec31221989a9935fe0324a828adfddd36811d8`
 
 ## LaTeX
 
