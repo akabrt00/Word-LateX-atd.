@@ -9,11 +9,11 @@ Zkušební verze jen pro autora. Není to vydání, neaktualizuje se sama a nen�
 
 **Aktualizace ze starší verze:** nejdřív přejmenujte složku `TUL-Writer-Lab` ve vaší domovské složce, jinak se instalace zastaví. Starou smažte, až z ní nebudete nic potřebovat.
 
-Nové: citace a seznam zdrojů na kartě Reference. Návod je v `README.md` nainstalované složky.
+Nové: práce rozdělená do více souborů je ve Word režimu celá na jedné stránce. Návod je v `README.md` nainstalované složky.
 
 Potřeba: Windows 11 a asi 1,5 GB místa. První překlad může trvat minutu. Zkoušejte na kopii práce. Odinstalování: smažte složku `TUL-Writer-Lab`.
 
-SHA-256 spojeného ZIPu: `4e92d4cb5b4f38501dad8cc20aec31221989a9935fe0324a828adfddd36811d8`
+SHA-256 spojeného ZIPu: `db79dd4dafc888159d17b34733cc295634a1f89528d5273e03c9d425e108e7ac`
 
 ## LaTeX
 
