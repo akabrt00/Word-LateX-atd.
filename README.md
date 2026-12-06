@@ -9,11 +9,11 @@ Zkušební verze jen pro autora. Není to vydání, neaktualizuje se sama a nen�
 
 **Aktualizace ze starší verze:** nejdřív přejmenujte složku `TUL-Writer-Lab` ve vaší domovské složce, jinak se instalace zastaví. Starou smažte, až z ní nebudete nic potřebovat.
 
-Nové: lišta tabulky jako ve Wordu (řádek nad/pod, sloupec vlevo/vpravo, sloučení a rozdělení buněk), u práce ve více souborech `\subfile` a `\import`, odkaz na nadpis bez značky v jiné kapitole a kopírování výběru přes kapitoly. Návod je v `README.md` nainstalované složky.
+Nové: obrázky, tabulky a rovnice napsané ručně (např. v Overleafu) už nejsou šedé. U obrázku jde upravit popisek a vyměnit soubor, v tabulce text buňky, u rovnice vzorec. Změní se jen upravené místo. Starší: lišta tabulky jako ve Wordu, práce ve více souborech. Návod je v `README.md` nainstalované složky.
 
 Potřeba: Windows 11 a asi 1,5 GB místa. První překlad může trvat minutu. Zkoušejte na kopii práce. Odinstalování: smažte složku `TUL-Writer-Lab`.
 
-SHA-256 spojeného ZIPu: `1aa1a3a40e052774c03cd515ad88565c18504d79ea85ada9dc06065fd39fe5e1`
+SHA-256 spojeného ZIPu: `bbaa3e2a86bb49452480981f2d14e3ab3bdc68ff7f887c259daff453ee40b602`
 
 ## LaTeX
 
