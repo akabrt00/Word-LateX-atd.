@@ -1,5 +1,13 @@
 # Ověření milníku 0.1 – 2026-11-05
 
+## Sledování změn a bloky textu — 2026-12-08
+
+Výchozí commit ea3239a. Oprava selhání z ručního testu Hybrid Lab 2026-12-08 (import z Wordu se zapnutými revizemi vložil `\input` do `\added[id=Me]{…}` přes dva řádky a kompilace skončila `Undefined changes author: Me`). Linux kontejner, Node v22.23.5, bez Windows a bez Tauri okna.
+
+- `npm test`: 32 prošlo, 0 selhalo (z toho 4 nové v `tests/trackmarkup.test.mjs`). `npm run check`: exit 0. `npm run build`: exit 0, známé varování bundleru přetrvává.
+- Filtr transakcí z `src/track.ts` byl spuštěn v Node se skutečným CodeMirror a náhradami modulů core/palette/profile/split/tabs/tauri (jednorázový skript, necommitován): vložení `\input{kapitoly/z-wordu}\n` před `\printbibliography` zůstalo bez značky; psaní `ďť` dalo `\added[id=TT]{ďť}`; vložení odstavce a `\section` dovnitř vlastní změny ji rozdělilo na `\added[id=TT]{ďť}` + blok + `\added[id=TT]{}`. Psaní `{`, `x`, `}` po znacích se chová jako dřív (vnořené `\added`, vyvážené).
+- Neprovedeno: kompilace PDF, desktopový průchod, Rust testy (backend beze změny). Zdroj Word režimu Hybrid Lab není v tomto repozitáři, takže oprava v něm vyžaduje přenesení a nastavení `trackPrefs.author` z dotazu na jméno.
+
 ## Založení, otevření a první orientace — 2026-11-07
 
 Výchozí commit 8dd5811. Rozsah: včasná frontendová validace názvů Windows a normalizace mezer, přehled cesty/šablony, odlišení založení od otevření s bezpečným retry, requireMain a český průvodce základní prací s životním cyklem/fokusem. Backend a závislosti se neměnily. Windows/PowerShell, Node v24.15.0, npm 11.12.1, Rust/cargo 1.99.1 a izolovaný Edge; pouze testovací obsah.

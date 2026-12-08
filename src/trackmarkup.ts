@@ -124,6 +124,27 @@ export function resolveAll(text: string, accept: boolean, only?: (m: Mark) => bo
   return out;
 }
 
+const STRUCTURE = /\\(input|include|includeonly|begin|end|part|chapter|section|subsection|subsubsection|paragraph|subparagraph|item|par|printbibliography|bibliography|addbibresource|newpage|clearpage|cleardoublepage|appendix|maketitle|tableofcontents|listoffigures|listoftables)(?![a-zA-Z])/;
+
+/** Why `text` can't go inside \added{…} or \deleted{…}, or null if it can. The `changes` marks
+ *  are arguments, so a paragraph break, a file include, an environment or a heading inside one
+ *  breaks the build (or reads a whole file into it), unbalanced braces cut the mark short and a
+ *  % comment hides its closing brace. A single typed brace is fine (the mark is still open and
+ *  the closing one follows), so callers check "braces" only for longer text. Pure. */
+export function untrackableReason(text: string): "paragraph" | "structure" | "comment" | "braces" | null {
+  if (/\n[ \t]*\r?\n/.test(text)) return "paragraph";
+  if (STRUCTURE.test(text)) return "structure";
+  if (/(^|[^\\])(\\\\)*%/.test(text)) return "comment";
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\\") i++;
+    else if (ch === "{") depth++;
+    else if (ch === "}" && --depth < 0) return "braces";
+  }
+  return depth === 0 ? null : "braces";
+}
+
 /** The innermost mark at `pos`, if any. */
 export function markAt(marks: Mark[], pos: number): Mark | null {
   let best: Mark | null = null;
