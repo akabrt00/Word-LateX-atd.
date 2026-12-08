@@ -9,11 +9,22 @@ import { promptInput } from "./palette";
 import { profile } from "./profile";
 import { activeEditor } from "./split";
 import { openTabs } from "./tabs";
-import { addedBodyAt, initials, markAt, preambleEdits, resolve, resolveAll, scanMarks, type Mark } from "./trackmarkup";
+import { addedBodyAt, initials, markAt, preambleEdits, resolve, resolveAll, scanMarks, untrackableReason, type Mark } from "./trackmarkup";
 
-/** Tracking on or off (a project setting, set by settings.ts), and who is writing. */
-export const trackPrefs = { on: false };
-export const author = () => ({ id: initials(profile.name), name: profile.name.trim() || "Me" });
+/** Tracking on or off (a project setting, set by settings.ts), and who is writing. A view that
+ *  asks for the reviewer's name itself sets `author`, so the marks and the preamble use the same id. */
+export const trackPrefs: { on: boolean; author: { id: string; name: string } | null } = { on: false, author: null };
+export const author = () => trackPrefs.author ?? { id: initials(profile.name), name: profile.name.trim() || "Me" };
+
+/** Edits that insert whole blocks (an imported chapter's \input, an environment, a heading) or
+ *  would otherwise break a mark go in untracked; this tells the author why. */
+const UNTRACKED: Record<string, string> = {
+  paragraph: "Not tracked: a change across paragraphs can't be marked in LaTeX",
+  structure: "Not tracked: an \\input, environment or heading can't go inside a change mark",
+  comment: "Not tracked: a % comment would hide the end of the change mark",
+  braces: "Not tracked: unbalanced braces would break the change mark",
+};
+const untracked = (reason: string) => queueMicrotask(() => setStatus(UNTRACKED[reason] ?? UNTRACKED.structure));
 
 /** Marks transactions this module made, so they aren't tracked themselves. */
 const own = Annotation.define<boolean>();
@@ -44,11 +55,24 @@ const tracker = EditorState.transactionFilter.of((tr): Transaction | Transaction
     scrollIntoView: true,
   });
 
-  // inside one's own insertion, an edit is just an edit
+  // inside one's own insertion, an edit is just an edit; a block typed or pasted there splits it,
+  // so the block itself stays outside the mark
   const inAdded = addedBodyAt(marks, from, id);
-  if (inAdded && to <= inAdded.body[1]) return tr;
+  if (inAdded && to <= inAdded.body[1]) {
+    const reason = untrackableReason(text);
+    if (!reason || reason === "braces") return tr;
+    untracked(reason);
+    const head = open("added");
+    return spec(from, to, `}${text}${head}`, from + 1 + text.length);
+  }
   // inside a deletion, the text is already gone: leave it alone
   if (marks.some((m) => m.kind === "deleted" && from >= m.body[0] && to <= m.body[1])) return tr;
+  // a block, or text a mark can't hold: in as it is, untracked
+  const reason = [untrackableReason(text), untrackableReason(removed)].find((r) => r && (r !== "braces" || text.length + removed.length > 1));
+  if (reason) {
+    untracked(reason);
+    return tr;
+  }
 
   if (!removed) {
     // typing: right after one's own insertion, it goes on inside it
