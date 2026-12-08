@@ -6,6 +6,7 @@ Původní historie Scribe je v docs/upstream/CHANGELOG.md a v Git historii.
 
 - Se zapnutým sledováním změn se do `\added{…}`/`\deleted{…}` už nebalí text, který by značku rozbil: řádek `\input`/`\include` (import z Wordu), prázdný řádek mezi odstavci, prostředí, nadpis, `\item`, neescapované `%` a vložený text s nevyváženými složenými závorkami. Takový zásah projde nesledovaně a lišta řekne proč. Blok vložený doprostřed vlastní vložené změny ji rozdělí, takže blok zůstane mimo značku.
 - `trackPrefs.author` umožní režimu, který se na jméno revizora ptá sám (Word režim), předat stejné id značkám i preambuli. Bez něj zůstává dosavadní chování podle profilu.
+- Po zapnutí revizí se před `\usepackage{changes}` přidá `\setlength{\marginparwidth}{2cm}` (jen když ho práce nemá), takže zmizí varování todonotes `marginparwidth < 2cm`. Barvy autorů jsou jen tmavé základní barvy xcolor; bledá `orange` a `cyan` už se nepřidělují (dříve definovaní autoři si barvu nechávají).
 - Nový test `tests/trackmarkup.test.mjs` včetně případu z ručního testu 2026-12-08 (`\added[id=Me]{\input{kapitoly/z-wordu}…}` → `Undefined changes author: Me`).
 
 ## Založení, první otevření a orientace (2026-11-07)

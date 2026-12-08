@@ -164,7 +164,9 @@ export function initials(name: string): string {
   return (parts.length === 1 ? parts[0].slice(0, 2) : parts[0][0] + parts[parts.length - 1][0]).toUpperCase().replace(/[^A-Z0-9]/g, "") || "Me";
 }
 
-const COLORS = ["orange", "blue", "teal", "violet", "red", "olive", "magenta", "cyan"];
+// Base xcolor names only (no dvipsnames option needed), dark enough to read on white paper:
+// orange, cyan and yellow were too pale for underlined and struck-out text in the PDF.
+const COLORS = ["blue", "red", "teal", "violet", "purple", "brown", "olive", "magenta"];
 /** A colour for an author, the same every time. */
 export function authorColor(id: string): string {
   let h = 0;
@@ -181,8 +183,12 @@ export function preambleEdits(doc: string, id: string, name: string, final: bool
   const edits: [number, string, number][] = [];
   const pkg = /\\usepackage(\[[^\]]*\])?\{changes\}/.exec(preamble);
   const lines: string[] = [];
-  if (!pkg) lines.push(`\\usepackage${final ? "[final]" : ""}{changes}`);
-  else {
+  if (!pkg) {
+    // `changes` loads todonotes, which warns about a margin note column narrower than 2cm; the
+    // length has to be set before the package is loaded. A paper that sets it keeps its own.
+    if (!/\\marginparwidth/.test(preamble)) lines.push("\\setlength{\\marginparwidth}{2cm}");
+    lines.push(`\\usepackage${final ? "[final]" : ""}{changes}`);
+  } else {
     const isFinal = /\bfinal\b/.test(pkg[1] ?? "");
     if (isFinal !== final) edits.push([pkg.index, `\\usepackage${final ? "[final]" : ""}{changes}`, pkg[0].length]);
   }
