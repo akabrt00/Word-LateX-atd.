@@ -554,6 +554,8 @@ export function initHybridModes() {
       }
     }catch(e){return problem(e);}
     trackAuthor={root:ctx.root,main,id,name};
+    // The LaTeX editor (track.ts) marks with the same id the preamble defines, never initials of the profile ("Me").
+    trackPrefs.author={id,name};
     if(!auto)document.dispatchEvent(new CustomEvent("word-track",{detail:true}));
     const said=`Sledování změn je zapnuté (${id}): psaní se ukládá jako přidaný text, mazání jako smazaný.`+
       (savedMain?` Soubor ${main} dostal balíček changes.`:"");
@@ -573,6 +575,7 @@ export function initHybridModes() {
     // Ctrl+Z may take the preamble lines back: then the author is prepared again before anything is tracked.
     if(trackAuthor&&ctx&&trackAuthor.main===ctx.rel&&ctx.root===trackAuthor.root){
       try{if(changesSetup(ctx.source,trackAuthor.id,trackAuthor.name))trackAuthor=null;}catch{trackAuthor=null;}
+      if(!trackAuthor)trackPrefs.author=null;
     }
     if(trackAuthor&&ctx&&trackAuthor.root===ctx.root&&trackAuthor.main===paperMain){
       const id=trackAuthor.id;
@@ -591,7 +594,7 @@ export function initHybridModes() {
   }
   function trackOff(){
     document.dispatchEvent(new CustomEvent("word-track",{detail:false}));
-    setWordTracker(null);trackFailed="";
+    setWordTracker(null);trackFailed="";trackPrefs.author=null;
     note.textContent="Sledování změn je vypnuté. Co je už označené, zůstává.";
     formatting();
   }

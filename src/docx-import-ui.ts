@@ -63,7 +63,9 @@ async function addInput(project: string, rel: string) {
       const edit = inputEdit(view.state.doc.toString(), rel);
       if (typeof edit === "string") { setStatus(edit, "err"); return; }
       if (edit) {
-        view.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, userEvent: "input" });
+        // Its own line, outside tracked changes: not a user "input" event, so track.ts never wraps it in \added
+        // (an \input inside a mark breaks the build). Ctrl+Z still takes it back.
+        view.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, userEvent: "import.docx" });
         await saveFile();
       }
     } else {

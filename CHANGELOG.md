@@ -2,6 +2,11 @@
 
 Původní historie Scribe je v docs/upstream/CHANGELOG.md a v Git historii.
 
+## Hybrid Lab: Word režim předá autora revize a import z Wordu jde mimo sledování (2026-12-09)
+
+- Po zapnutí Revize → Sledovat změny ve Word režimu (i automatickém) se nastaví `trackPrefs.author = { id, name }` se stejným id, jaké dostane `\definechangesauthor` v hlavním souboru. LaTeX editor tak už neznačí `id=Me` podle prázdného profilu. Vypnutí sledování nebo ztráta autora z preambule (Ctrl+Z) ho zase vynuluje.
+- Import z Wordu vkládá řádek `\input{…}` do otevřeného hlavního souboru s `userEvent: "import.docx"` místo `"input"`, takže ho tracker vůbec nevidí (samostatný řádek, Ctrl+Z ho vrátí). Pojistkou je `untrackableReason` z předchozí opravy.
+
 ## Sledování změn nerozbije import ani bloky textu (2026-12-08)
 
 - Se zapnutým sledováním změn se do `\added{…}`/`\deleted{…}` už nebalí text, který by značku rozbil: řádek `\input`/`\include` (import z Wordu), prázdný řádek mezi odstavci, prostředí, nadpis, `\item`, neescapované `%` a vložený text s nevyváženými složenými závorkami. Takový zásah projde nesledovaně a lišta řekne proč. Blok vložený doprostřed vlastní vložené změny ji rozdělí, takže blok zůstane mimo značku.
