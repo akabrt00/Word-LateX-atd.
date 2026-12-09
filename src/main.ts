@@ -64,6 +64,7 @@ import { initAiCenter } from "./ai-center";
 import { refreshWorkspaceLabel, showWorkspace } from "./workspace";
 import { editDocumentDetails } from "./document-metadata";
 import { initStartScreen, renderStart } from "./start-screen";
+import { initCloseGuard } from "./close-guard";
 
 $("btn-semester-details").onclick = () => { void editDocumentDetails(); };
 $("word-details").onclick = () => { void editDocumentDetails(); };
@@ -558,12 +559,14 @@ applyAppearance();
 initHybridLab();
 initHybridModes();
 initWordChrome();
+initCloseGuard();
 initWordBackstage();
 initWordCompile();
 renderRecent();
 renderShortcuts();
 renderSetup();
-initStartScreen({ create: template => void newProject(template), more: () => void legacyNewProject(), open: path => void openProject(path), profileName: () => profile.name, setProfileName });
+initStartScreen({ create: template => void newProject(template), more: () => void legacyNewProject(), open: path => void openProject(path), profileName: () => profile.name, setProfileName,
+  drafts: () => invoke<{ root: string; rel: string; savedAt: number }[]>("recovery_list") });
 
 initAiCenter();
 invoke<string | null>("initial_project").then(async path => {

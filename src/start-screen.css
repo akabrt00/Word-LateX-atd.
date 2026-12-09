@@ -111,3 +111,8 @@
 .start-recent-title { margin: 0 0 12px; font-size: 20px; font-weight: 650; color: var(--fg); }
 .start-search .sr-only, .start .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .start-head-actions .btn { white-space: nowrap; }
+
+/* RECOVERY-001 */
+.start-drafts { margin: 0 0 14px; padding: 10px 14px; border: 1px solid #d9b25c; border-radius: 8px; background: #fff7e3; color: #2b2414; font-size: 13px; }
+.start-drafts p { margin: 0 0 4px; }
+.start-drafts ul { margin: 0; padding-left: 18px; }

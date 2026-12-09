@@ -12,6 +12,7 @@ import { readDocument, resolveFileConflict } from "./document-files";
 import type { DocumentSession } from "./document-session";
 import { documentProgress } from "./document-progress";
 import { saveFile } from "./build";
+import { addDraftSource, clearDraft } from "./recovery";
 
 const pane = $("work-side");
 const handle = $("split-handle");
@@ -25,6 +26,10 @@ let sideDirty = false;
 let documentSession: DocumentSession | null = null;
 
 export const sideOpen = () => !pane.hidden;
+
+// RECOVERY-001: the side editor keeps a draft of its own file too.
+addDraftSource(() => (root && sideFile && sideView && sideDirty && documentSession
+  ? { root, rel: sideFile, content: sideView.state.doc.toString(), revision: documentSession.revision } : null));
 
 /** The editor that typing-related commands should act on: the side pane if it has the
  *  keyboard, otherwise the main editor, otherwise the notebook cell last used. */
@@ -94,7 +99,7 @@ export async function saveSide() {
   }
   if (root !== project || sideFile !== rel || sideView !== editor) return;
   sideDirty = editor.state.doc.toString() !== content;
-  if (!sideDirty) documentProgress.saved(rel);
+  if (!sideDirty) { documentProgress.saved(rel); void clearDraft(project, rel); }
   renderTitle(sideFile);
   if (sideDirty) throw new Error("Během ukládání přibyly další úpravy bočního souboru.");
 }

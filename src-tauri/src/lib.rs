@@ -20,6 +20,7 @@ mod tul_build;
 mod hybrid_lab;
 mod docx_import;
 mod bundled_tex;
+mod recovery;
 #[tauri::command]
 fn lab_start_writing() -> bool {
     std::env::args().any(|arg| arg == "--word-demo")
@@ -2919,7 +2920,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             initial_project, lab_start_writing, list_files, list_dirs, create_dir, rename_path, delete_path, import_files,
             hybrid_lab::lab_analyze, hybrid_lab::lab_word_support, docx_import::docx_import, hybrid_lab::lab_crop, hybrid_lab::lab_asset, hybrid_lab::lab_import_image, hybrid_lab::lab_project_image, hybrid_lab::lab_numbers, hybrid_lab::lab_label, hybrid_lab::lab_sources, hybrid_lab::lab_sources_save,
-            workspace::read_workspace_settings, workspace::write_workspace_settings, workspace::create_template_project,
+            workspace::read_workspace_settings, workspace::write_workspace_settings,
+            recovery::recovery_save, recovery::recovery_load, recovery::recovery_clear, recovery::recovery_list, workspace::create_template_project,
             semester_edit::read_semester_details, semester_edit::save_semester_details,
             document_metadata::read_document_details, presentation_edit::save_presentation_details, thesis_edit::save_thesis_details,
             pdf_export::export_pdf,

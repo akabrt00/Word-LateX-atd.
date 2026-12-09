@@ -15,6 +15,8 @@ export type StartActions = {
   open: (path: string) => void;
   profileName: () => string;
   setProfileName: (name: string) => void;
+  /** RECOVERY-001: unsaved text kept from an earlier run, newest first. */
+  drafts?: () => Promise<{ root: string; rel: string; savedAt: number }[]>;
 };
 let actions: StartActions | null = null;
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
@@ -219,6 +221,38 @@ export function renderStart() {
   renderCards();
   renderGreeting();
   renderStartList();
+  void renderDrafts();
+}
+
+// ---------- RECOVERY-001: unsaved work from an earlier run ----------
+export async function renderDrafts() {
+  const title = byId("start-recent-title");
+  if (!title || !actions?.drafts) return;
+  let drafts: { root: string; rel: string; savedAt: number }[] = [];
+  try { drafts = await actions.drafts(); } catch { return; }
+  byId("start-drafts")?.remove();
+  if (!drafts.length) return;
+  const box = document.createElement("div");
+  box.id = "start-drafts";
+  box.className = "start-drafts";
+  box.setAttribute("role", "status");
+  const lead = document.createElement("p");
+  lead.textContent = "Neuložené změny z minula. Otevřete práci a aplikace vám je nabídne k obnovení:";
+  const list = document.createElement("ul");
+  const roots = [...new Map(drafts.map(d => [d.root, d])).values()].slice(0, 3);
+  for (const d of roots) {
+    const files = drafts.filter(x => x.root === d.root).map(x => x.rel);
+    const li = document.createElement("li");
+    const open = document.createElement("button");
+    open.type = "button"; open.className = "welcome-import-link"; open.dataset.draftRoot = d.root;
+    open.textContent = splitPath(d.root).name;
+    open.title = d.root;
+    open.onclick = () => actions?.open(d.root);
+    li.append(open, document.createTextNode(` – ${files.join(", ")}`));
+    list.appendChild(li);
+  }
+  box.append(lead, list);
+  title.after(box);
 }
 /** Once at the start of the app: the welcome the first time (or always, if chosen), otherwise the start screen. */
 export function initStartScreen(next: StartActions) {
@@ -239,4 +273,5 @@ export function initStartScreen(next: StartActions) {
   const search = byId<HTMLInputElement>("start-search");
   if (search) search.oninput = () => renderStartList();
   showIntro(!flag(INTRO_SEEN_KEY) || flag(INTRO_ALWAYS_KEY));
+  void renderDrafts();
 }

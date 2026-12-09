@@ -60,3 +60,8 @@ export const showWelcome = (visible: boolean) => { $("welcome").classList.toggle
 export const touchRecentPath = () => {};
 export const forgetRecentPath = () => {};
 export const revealStart = () => {};
+// RECOVERY-001: drafts are not part of this scenario.
+export const addDraftSource = () => {};
+export const clearDraft = async () => {};
+export const dismissDraftOffer = () => {};
+export const offerDraft = async () => {};

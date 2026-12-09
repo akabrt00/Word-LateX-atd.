@@ -26,6 +26,7 @@ import { canRunFile, resetTerminal } from "./terminal";
 import { refreshIndex, refreshIndexSoon, VALUES_TEX } from "./texindex";
 import { forgetRecentPath, renderRecent, showWelcome, touchRecentPath } from "./welcome";
 import { revealStart } from "./start-screen";
+import { addDraftSource, clearDraft, dismissDraftOffer, offerDraft } from "./recovery";
 
 let documentSession: DocumentSession | null = null;
 
@@ -56,6 +57,7 @@ export async function openProject(path: string, { requireMain = false } = {}) {
   await stopKernel();
   await resetTerminal();
   closeTour();
+  dismissDraftOffer();
   setRoot(path);
   document.dispatchEvent(new CustomEvent("project-root", { detail: path }));
   documentSession = null;
@@ -111,6 +113,7 @@ export async function closeProject() {
   await resetTerminal();
   $("btn-run-file").hidden = true;
   closeTour();
+  dismissDraftOffer();
   setRoot(null);
   document.dispatchEvent(new CustomEvent("project-root", { detail: null }));
   documentSession = null;
@@ -257,6 +260,13 @@ export async function openFile(rel: string, keepMain = false) {
     requestAnimationFrame(() => { view.scrollDOM.scrollTop = back.scroll; });
   } else {
     view.setState(createEditorState(text, rel));
+    // RECOVERY-001: text typed here before a crash or a forced quit is offered back.
+    const project = root, revision = openedSession.revision;
+    void offerDraft(project, rel, text, revision, (content) => {
+      if (root !== project || current !== rel || $("editor").hidden) return false;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } });
+      return true;
+    });
   }
   assignDirty(false);
   noteOpened(rel);
@@ -311,10 +321,18 @@ export async function save() {
   if (root === project && current === rel && documentSession === session) {
     const now = isNotebook() ? notebookContent() : view.state.doc.toString();
     setDirty(now !== content);
+    if (!dirty) void clearDraft(project, rel);
     if (dirty) throw new Error("Během ukládání přibyly další úpravy. Uložte soubor znovu.");
   }
   refreshIndexSoon(); // new labels, citations or figure cells
 }
+
+// RECOVERY-001: the main editor's unsaved text, wherever it is shown (LaTeX or Word mode).
+addDraftSource(() => {
+  if (!dirty) return null;
+  const doc = labDocument();
+  return doc ? { root: doc.root, rel: doc.rel, content: doc.source, revision: doc.diskRevision } : null;
+});
 
 /** Identity follows the current main-editor session, including project and tab changes. */
 export function labDocument() {
