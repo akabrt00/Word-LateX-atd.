@@ -14,6 +14,7 @@ import { refreshIndexSoon } from "./texindex";
 import { refreshFiles } from "./sidebar";
 import { CompileResult, NotebookInfo, RunResult } from "./types";
 import { documentProgress } from "./document-progress";
+import "./compile-stop.css";
 
 // ---------- notebooks ----------
 export let running = false;
@@ -103,6 +104,32 @@ async function problemsFrom(log: string, project: string, main: string): Promise
 
 let typingTimer: number | null = null;
 
+// COMPILE-001: a compile that takes a while can be stopped (TeX, the bibliography tool and makeindex end at once).
+const STOPPED = "Překlad byl zastaven.";
+let stopTimer: number | null = null;
+export function showStop(on: boolean) {
+  if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
+  document.getElementById("compile-stop")?.remove();
+  if (!on) return;
+  // Short compiles finish before the button would only flicker.
+  stopTimer = window.setTimeout(() => {
+    stopTimer = null;
+    const button = document.createElement("button");
+    button.id = "compile-stop";
+    button.type = "button";
+    button.title = "Ukončí běžící překlad. Náhled zůstane z minulého překladu; text se nemění.";
+    const square = document.createElement("span");
+    square.className = "sq";
+    button.append(square, "Zastavit překlad");
+    button.onclick = () => {
+      button.disabled = true;
+      button.lastChild!.textContent = "Zastavuji…";
+      void invoke("compile_cancel");
+    };
+    document.body.appendChild(button);
+  }, 1200);
+}
+
 /** Compile as you type: after a pause in typing in a .tex file, save and compile quietly. */
 export function compileSoon() {
   if (!settings.compileOnType || !root || !current?.endsWith(".tex")) return;
@@ -122,6 +149,7 @@ export async function compile({ quiet = false } = {}) {
   if (!root || compiling) return;
   const project = root, main = mainFile;
   compiling = true;
+  showStop(true);
   setPdfBuildBusy(true);
   for (const button of document.querySelectorAll<HTMLButtonElement>("#btn-compile, [data-create-pdf]")) button.disabled = true;
   $("pdf-pane").classList.add("busy"); // the preview shows that it is about to be replaced
@@ -155,6 +183,7 @@ export async function compile({ quiet = false } = {}) {
     }
   } catch (e) {
     if (root !== project || mainFile !== main) return;
+    if (String(e).includes(STOPPED)) { setStatus(`${STOPPED} Náhled zůstal z minulého překladu.`, ""); return; }
     showLog("Kompilace — podrobnosti", String(e));
     setStatus(`Kompilace se nezdařila: ${String(e)}`, "err");
     // No TeX at all: offer to install it rather than leave the user with an error.
@@ -170,6 +199,7 @@ export async function compile({ quiet = false } = {}) {
     $("pdf-pane").classList.remove("busy");
     $("pdf-pane").setAttribute("aria-busy", "false");
     compiling = false;
+    showStop(false);
     setPdfBuildBusy(false);
     for (const button of document.querySelectorAll<HTMLButtonElement>("#btn-compile, [data-create-pdf]")) button.disabled = false;
   }
@@ -182,6 +212,12 @@ function updateSaveButton() {
   $("btn-save").setAttribute("aria-busy", String(saving));
 }
 changeListeners.push(updateSaveButton);
+
+const SAVED_MESSAGE = "Otevřené změny jsou uložené";
+// The confirmation of a save is only true until the next edit: it must not stand beside "Neuložené změny".
+documentProgress.listeners.push(() => {
+  if (documentProgress.unsaved.size && $("status-text").textContent === SAVED_MESSAGE) setStatus("");
+});
 
 /** Toolbar, menu and either editor's shortcut all save the open source buffers. */
 export async function saveFile() {
@@ -198,7 +234,7 @@ export async function saveFile() {
     await saveSide();
     if (!sameContext()) return;
     if (documentProgress.unsaved.size) throw new Error("Během ukládání přibyly další úpravy. Zvolte Uložit znovu.");
-    setStatus("Otevřené změny jsou uložené", "ok");
+    setStatus(SAVED_MESSAGE, "ok");
     compileAfter = settings.compileOnSave;
   } catch (error) {
     if (sameContext()) setStatus(`Uložení nebylo dokončeno: ${String(error)}`, "err");

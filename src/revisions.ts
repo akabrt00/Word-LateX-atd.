@@ -8,6 +8,7 @@ import { openFile } from "./project";
 import { pdfSelection, renderPdf } from "./preview";
 import { refreshFiles } from "./sidebar";
 import type { CompileResult } from "./types";
+import { showStop } from "./build";
 
 interface Commit { hash: string; subject: string; when: string }
 interface Version { id: number; added: number; removed: number }
@@ -15,20 +16,26 @@ interface Version { id: number; added: number; removed: number }
 const paperPdf = () => `build/${baseName(mainFile).replace(/\.tex$/, "")}.pdf`;
 
 async function compare(base: { git?: string; history?: number }, label: string) {
-  setStatus(`Comparing with ${label}…`, "busy");
+  setStatus(`Porovnávám s verzí ${label}…`, "busy");
+  showStop(true);
   try {
     const result = await invoke<CompileResult>("compile_diff", { root, main: mainFile, base });
     if (!result.ok || !result.pdf) {
-      showLog("Compare", result.log);
-      setStatus("The marked-up paper didn't compile; the log says why", "err");
+      showLog("Porovnání verzí – podrobnosti", result.log);
+      setStatus("PDF s vyznačenými změnami se nepodařilo přeložit. Důvod je dole v panelu.", "err");
       return;
     }
     await renderPdf(result.pdf);
-    $("pdf-diff-text").textContent = `Changes since ${label}: new text in blue, removed text in red.`;
+    $("pdf-diff-text").textContent = `Změny od verze ${label}: nový text modře, smazaný červeně.`;
     $("pdf-diff").hidden = false;
     setStatus("");
   } catch (e) {
-    setStatus(String(e), "err");
+    const text = String(e);
+    if (text.includes("Překlad byl zastaven")) { setStatus("Porovnání verzí bylo zastaveno.", ""); return; }
+    showLog("Porovnání verzí – podrobnosti", text);
+    setStatus(text.length > 160 ? text.slice(0, 157) + "…" : text, "err");
+  } finally {
+    showStop(false);
   }
 }
 
@@ -40,22 +47,22 @@ export async function compareWithVersion() {
     invoke<Version[]>("history_list", { root, rel: mainFile }).catch(() => [] as Version[]),
   ]);
   const items: PaletteItem[] = [
-    ...commits.map((c) => ({ label: c.subject, detail: `${c.hash} · ${c.when}`, hint: "commit", run: () => compare({ git: c.hash }, `“${c.subject}”`) })),
+    ...commits.map((c) => ({ label: c.subject, detail: `${c.hash} · ${c.when}`, hint: "git", run: () => compare({ git: c.hash }, `„${c.subject}“`) })),
     ...[...versions].sort((a, b) => b.id - a.id).map((v) => {
-      const when = new Date(v.id * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-      return { label: `${baseName(mainFile)} as saved ${when}`, detail: `+${v.added} −${v.removed} lines`, hint: "saved", run: () => compare({ history: v.id }, `the version saved ${when}`) };
+      const when = new Date(v.id * 1000).toLocaleString("cs-CZ", { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
+      return { label: `${baseName(mainFile)} uložený ${when}`, detail: `+${v.added} −${v.removed} řádků`, hint: "uloženo", run: () => compare({ history: v.id }, `z ${when}`) };
     }),
   ];
   openPalette({
-    placeholder: "Compare the paper with…",
-    empty: "No commits or saved versions yet. Versions are kept each time you save.",
+    placeholder: "Porovnat práci s verzí…",
+    empty: "Zatím tu není žádná uložená verze. Verze se zapisuje při každém uložení.",
     items,
   });
 }
 
 $("pdf-diff-back").addEventListener("click", () => {
   $("pdf-diff").hidden = true;
-  renderPdf(paperPdf()).catch(() => setStatus("Compile the paper to see it again"));
+  renderPdf(paperPdf()).catch(() => setStatus("Práci znovu zobrazíte po překladu."));
 });
 
 // ---------- the response to the reviewers ----------

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 /// A persistent inode shared by Writer instances. Removing it on unlock would
 /// let different waiters lock different files. The OS owns the lock lifetime.
-pub(super) fn output(cmd: &mut Command, dir: &Path) -> Result<Output, String> {
+pub(super) fn output(cmd: &mut Command, dir: &Path, run: impl FnOnce(&mut Command) -> Result<Output, String>) -> Result<Output, String> {
     if !dir.is_absolute() {
         return Err("Nelze určit osobní adresář pro zámek Tectonicu.".into());
     }
@@ -31,7 +31,7 @@ pub(super) fn output(cmd: &mut Command, dir: &Path) -> Result<Output, String> {
             Err(TryLockError::Error(e)) => return Err(lock_error(e)),
         }
     }
-    cmd.output().map_err(|e| format!("Tectonic: {e}"))
+    run(cmd)
 }
 
 #[cfg(test)]
@@ -46,7 +46,7 @@ mod tests {
         let mut cmd = Command::new("tectonic");
         cmd.current_dir(&project)
             .args(["-X", "compile", "--only-cached", "main.tex"]);
-        let result = output(&mut cmd, &gate).unwrap();
+        let result = output(&mut cmd, &gate, |c| c.output().map_err(|e| e.to_string())).unwrap();
         assert!(
             result.status.success(),
             "{}",

@@ -1,0 +1,7 @@
+/* COMPILE-001: Stop for a compile that takes long, the same in LaTeX and Word mode. */
+#compile-stop{position:fixed;right:18px;bottom:44px;z-index:2400;display:flex;align-items:center;gap:8px;padding:8px 14px;
+  border:1px solid #5948ad;border-radius:999px;background:#fff;color:#2c2160;font:13px/1.2 system-ui,"Segoe UI",sans-serif;
+  box-shadow:0 8px 24px #170b3d40;cursor:pointer}
+#compile-stop:hover{background:#f1eefc}
+#compile-stop:disabled{opacity:.7;cursor:default}
+#compile-stop .sq{width:10px;height:10px;border-radius:2px;background:#b3261e}

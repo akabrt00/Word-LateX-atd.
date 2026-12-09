@@ -21,6 +21,7 @@ mod hybrid_lab;
 mod docx_import;
 mod bundled_tex;
 mod recovery;
+mod compile_run;
 #[tauri::command]
 fn lab_start_writing() -> bool {
     std::env::args().any(|arg| arg == "--word-demo")
@@ -502,7 +503,7 @@ impl Index {
         self.dir.join(format!("{}.{ext}", self.stem))
     }
     /// Sorts the entries if they changed. True when the next pass has a new index to read.
-    fn sort(&mut self, root_dir: &Path, outdir: &str, log: &mut String) -> bool {
+    fn sort(&mut self, root_dir: &Path, outdir: &str, log: &mut String, run: &compile_run::Run) -> bool {
         if self.off { return false; }
         let Ok(entries) = std::fs::read(self.file("idx")) else { return false };
         if self.sorted.as_ref() == Some(&entries) { return false; }
@@ -513,24 +514,20 @@ impl Index {
             return std::fs::remove_file(self.file("ind")).is_ok();
         }
         log.push_str("\n--- makeindex ---\n");
-        let result = tool_command("makeindex").arg(format!("{outdir}/{}.idx", self.stem)).current_dir(root_dir)
-            .stdin(std::process::Stdio::null()).output();
+        let result = run.output(tool_command("makeindex").arg(format!("{outdir}/{}.idx", self.stem)).current_dir(root_dir), "makeindex");
         match result {
             Ok(out) => {
                 log.push_str(&String::from_utf8_lossy(&out.stdout));
                 log.push_str(&String::from_utf8_lossy(&out.stderr));
                 if out.status.success() { return true; }
             }
-            Err(e) => log.push_str(&format!("makeindex: {e}\n")),
+            Err(e) => log.push_str(&format!("{e}\n")),
         }
         // The rest of the document is fine, so the PDF is still made and run_tex warns about the index.
+        // (After Stop or the time limit the next TeX pass refuses to start, so the compile ends there.)
         self.off = true;
         self.failed = true;
         false
-    }
-    /// Files whose change means that the page numbers have not settled yet.
-    fn pages(&self) -> Vec<Option<Vec<u8>>> {
-        ["idx", "toc", "aux"].iter().map(|ext| std::fs::read(self.file(ext)).ok()).collect()
     }
 }
 
@@ -601,48 +598,63 @@ fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<
     };
 
     cmd.current_dir(root_dir);
+    // COMPILE-001: every process of this compile ends on Stop or after compile_run::limit().
+    let run = compile_run::Run::start();
     let started = SystemTime::now();
+    let out_dir = root_dir.join(outdir);
+    let direct = ["pdflatex", "xelatex", "lualatex"].contains(&engine);
+    // What the first pass reads back: the build folder as the previous compile left it.
+    let mut before = compile_run::state(&out_dir);
     let out = if engine == "tectonic" {
-        tectonic_gate::output(&mut cmd, &tools_dir())?
+        tectonic_gate::output(&mut cmd, &tools_dir(), |c| run.output(c, "Tectonic"))?
     } else {
-        cmd.output().map_err(|e| format!("{engine}: {e}"))?
+        run.output(&mut cmd, engine)?
     };
-    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
-    log.push_str(&String::from_utf8_lossy(&out.stderr));
+    let mut last = String::from_utf8_lossy(&out.stdout).into_owned();
+    last.push_str(&String::from_utf8_lossy(&out.stderr));
+    let mut log = last.clone();
     let mut success = out.status.success();
     let bibliography = configured.as_ref().filter(|build| build.main == input).and_then(|build| build.bibliography.as_deref());
     if success {
         if let Some(tool) = bibliography {
             if !has(tool) { return Err(format!("Šablona potřebuje {tool} pro zpracování literatury. Nainstalujte jej v MiKTeXu nebo TeX Live.")); }
             let stem = Path::new(input).file_stem().ok_or("Chybí název hlavního souboru")?.to_string_lossy();
-            let mut bib = tool_command(tool);
-            if let Some(temp) = bundled_tex::temp() { bib.env("TEMP", temp).env("TMP", temp); }
-            if tool == "biber" { bib.arg(format!("--input-directory={outdir}")).arg(format!("--output-directory={outdir}")).arg(stem.as_ref()); }
-            else { bib.arg(format!("{outdir}/{stem}")); }
-            let result = bib.current_dir(root_dir).output().map_err(|e| format!("{tool}: {e}"))?;
-            log.push_str(&format!("\n--- {tool} ---\n"));
-            log.push_str(&String::from_utf8_lossy(&result.stdout));
-            log.push_str(&String::from_utf8_lossy(&result.stderr));
-            success = result.status.success();
+            let inputs = compile_run::bib_inputs(root_dir, &out_dir, &stem, tool, SKIP_DIRS);
+            let stamp = compile_run::bib_stamp(&out_dir, &stem);
+            if out_dir.join(format!("{stem}.bbl")).is_file() && std::fs::read(&stamp).is_ok_and(|s| s == inputs) {
+                // The same citations and .bib files would give the same .bbl.
+                log.push_str(&format!("\n--- {tool}: citace i soubory .bib beze změny, nespouštěno ---\n"));
+            } else {
+                let _ = std::fs::remove_file(&stamp);
+                let mut bib = tool_command(tool);
+                if let Some(temp) = bundled_tex::temp() { bib.env("TEMP", temp).env("TMP", temp); }
+                if tool == "biber" { bib.arg(format!("--input-directory={outdir}")).arg(format!("--output-directory={outdir}")).arg(stem.as_ref()); }
+                else { bib.arg(format!("{outdir}/{stem}")); }
+                bib.current_dir(root_dir);
+                let result = run.output(&mut bib, tool)?;
+                log.push_str(&format!("\n--- {tool} ---\n"));
+                log.push_str(&String::from_utf8_lossy(&result.stdout));
+                log.push_str(&String::from_utf8_lossy(&result.stderr));
+                success = result.status.success();
+                if success { let _ = std::fs::write(&stamp, &inputs); }
+            }
         }
     }
-    // Direct engines need another pass for references; bibliography needs two.
-    let direct = ["pdflatex", "xelatex", "lualatex"].contains(&engine);
-    let passes = if bibliography.is_some() { 2 } else if direct { 1 } else { 0 };
-    let mut before: Option<Vec<Option<Vec<u8>>>> = None;
-    let mut index = (success && direct).then(|| Index::new(root_dir.join(outdir),
+    let mut index = (success && direct).then(|| Index::new(out_dir.clone(),
         Path::new(input).file_stem().unwrap_or_default().to_string_lossy().into_owned(), started));
-    // Only a document with an index gets the extra passes, until its page numbers settle.
-    for pass in 0..passes + 2 {
-        if !success { break; }
-        let changed = index.as_mut().is_some_and(|i| i.sort(root_dir, outdir, &mut log));
-        let settled = index.as_ref().is_none_or(|i| i.off || before.as_ref() == Some(&i.pages()));
-        if pass >= passes && !changed && settled { break; }
-        before = index.as_ref().filter(|i| !i.off).map(Index::pages);
-        let next = cmd.output().map_err(|e| format!("{engine}: {e}"))?;
+    // Another pass only while the previous one changed what TeX reads back (labels, contents, bibliography, index)
+    // or the log asks for one; an unchanged edit of the text needs a single pass.
+    for _ in 0..4 {
+        if !success || !direct { break; }
+        let sorted = index.as_mut().is_some_and(|i| i.sort(root_dir, outdir, &mut log, &run));
+        let now = compile_run::state(&out_dir);
+        if !sorted && now == before && !compile_run::asks_rerun(&last) { break; }
+        before = now;
+        let next = run.output(&mut cmd, engine)?;
+        last = String::from_utf8_lossy(&next.stdout).into_owned();
+        last.push_str(&String::from_utf8_lossy(&next.stderr));
         log.push_str("\n--- TUL Writer TeX pass ---\n");
-        log.push_str(&String::from_utf8_lossy(&next.stdout));
-        log.push_str(&String::from_utf8_lossy(&next.stderr));
+        log.push_str(&last);
         success = next.status.success();
     }
     if success && index.is_some_and(|i| i.failed) {
@@ -717,6 +729,10 @@ async fn pdf_to_svg(root: String, from: String, to: String) -> Result<(), String
     .await
     .map_err(|e| e.to_string())?
 }
+
+/// COMPILE-001: Stop ends the compile that is running (and its TeX, bibliography and index processes).
+#[tauri::command]
+fn compile_cancel() { compile_run::stop_all(); }
 
 #[tauri::command]
 async fn compile(root: String, main: String) -> Result<CompileResult, String> {
@@ -1461,13 +1477,53 @@ struct DiffBase {
 
 const DIFF_DIR: &str = "build/diff";
 
-/// One of TeX Live's Perl tools, its output or a message that names what's missing.
-fn tex_tool(tool: &str, args: &[&str], dir: &Path) -> Result<String, String> {
-    let out = tool_command(tool).args(args).current_dir(dir).output().map_err(|_| {
-        format!("{tool} isn't installed. It comes with TeX Live; with Tectonic alone, install it with your TeX distribution or `tlmgr install {tool}`.")
-    })?;
+/// B4a: latexdiff and latexpand (Perl, GPL) are not bundled; the computer's own TeX Live or MiKTeX copy is used.
+/// More than one may be installed and the first on PATH need not run (MiKTeX's latexdiff without Perl's
+/// Algorithm::Diff), so every copy found is tried with --version and the first that works is kept.
+fn perl_tool(tool: &str) -> Result<PathBuf, String> {
+    static FOUND: std::sync::Mutex<Vec<(String, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+    if let Some((_, path)) = FOUND.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(t, _)| t == tool) { return Ok(path.clone()); }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let finder = if cfg!(windows) { "where" } else { "which" };
+    let mut find = tool_command(finder);
+    if !cfg!(windows) { find.arg("-a"); }
+    if let Ok(out) = compile_run::Run::with_limit(std::time::Duration::from_secs(20)).output(find.arg(tool), finder) {
+        candidates.extend(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from));
+    }
+    #[cfg(windows)]
+    if let Ok(years) = std::fs::read_dir(r"C:\texlive") {
+        let mut years: Vec<PathBuf> = years.flatten().map(|e| e.path().join("bin").join("windows").join(format!("{tool}.exe"))).filter(|p| p.is_file()).collect();
+        years.sort();
+        candidates.extend(years.into_iter().rev());
+    }
+    let mut seen = Vec::new();
+    candidates.retain(|c| { let key = c.to_string_lossy().to_lowercase(); if seen.contains(&key) { false } else { seen.push(key); true } });
+    let mut why = Vec::new();
+    for candidate in candidates {
+        let probe = compile_run::Run::with_limit(std::time::Duration::from_secs(60)).output(tool_command(&candidate).arg("--version"), tool);
+        match probe {
+            Ok(out) if out.status.success() => {
+                FOUND.lock().unwrap_or_else(|e| e.into_inner()).push((tool.into(), candidate.clone()));
+                return Ok(candidate);
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr);
+                let line = err.lines().find(|l| l.contains("Can't locate")).or_else(|| err.lines().find(|l| !l.trim().is_empty())).unwrap_or("skončil chybou");
+                why.push(format!("{} ({})", candidate.display(), line.trim().chars().take(160).collect::<String>()));
+            }
+            Err(e) => why.push(format!("{} ({e})", candidate.display())),
+        }
+    }
+    let tried = if why.is_empty() { " Program nebyl nalezen.".to_string() } else { format!(" Vyzkoušeno: {}.", why.join("; ")) };
+    Err(format!("Porovnání verzí potřebuje program {tool} z TeX Live nebo MiKTeX. TUL Writer ho kvůli licenci (GPL) nepřibaluje a používá ten z počítače, ale žádný funkční nenašel.{tried} Řešení: nainstalujte TeX Live (obsahuje latexdiff i Perl), nebo v MiKTeX Console doinstalujte latexdiff a pro Perl modul Algorithm::Diff."))
+}
+
+/// One of TeX's Perl tools (see perl_tool), its output or a message that says what is missing.
+fn tex_tool(tool: &str, args: &[&str], dir: &Path, run: &compile_run::Run) -> Result<String, String> {
+    let path = perl_tool(tool)?;
+    let out = run.output(tool_command(&path).args(args).current_dir(dir), tool)?;
     if !out.status.success() {
-        return Err(format!("{tool} failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!("{tool} skončil chybou: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -1477,6 +1533,7 @@ fn tex_tool(tool: &str, args: &[&str], dir: &Path) -> Result<String, String> {
 fn compile_diff_blocking(root: &str, main: &str, base: DiffBase) -> Result<CompileResult, String> {
     let root_dir = Path::new(root).canonicalize().map_err(|e| e.to_string())?;
     resolve(root, main)?;
+    let run = compile_run::Run::start();
     let dir = root_dir.join(DIFF_DIR);
     let old = dir.join("old");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1491,7 +1548,7 @@ fn compile_diff_blocking(root: &str, main: &str, base: DiffBase) -> Result<Compi
     };
     if let Some(rev) = base.git.as_deref() {
         if rev.starts_with('-') || rev.contains("..") {
-            return Err(format!("not a commit: {rev}"));
+            return Err(format!("Neplatná verze v gitu: {rev}"));
         }
         for rel in &tex {
             let out = git(&root_dir, &["show", &format!("{rev}:./{rel}")])?;
@@ -1500,7 +1557,7 @@ fn compile_diff_blocking(root: &str, main: &str, base: DiffBase) -> Result<Compi
             }
         }
         if !old.join(main).is_file() {
-            return Err(format!("{main} isn't in commit {rev}."));
+            return Err(format!("Soubor {main} ve verzi {rev} není."));
         }
     } else if let Some(id) = base.history {
         // the other files as they are now, the main file as it was
@@ -1508,16 +1565,16 @@ fn compile_diff_blocking(root: &str, main: &str, base: DiffBase) -> Result<Compi
             write(rel, &std::fs::read(root_dir.join(rel)).map_err(|e| e.to_string())?)?;
         }
         let saved = history_dir(&root_dir, main).join(format!("{id}.txt"));
-        write(main, &std::fs::read(&saved).map_err(|_| "That saved version is gone.".to_string())?)?;
+        write(main, &std::fs::read(&saved).map_err(|_| "Uložená verze už neexistuje.".to_string())?)?;
     } else {
-        return Err("Nothing to compare with.".into());
+        return Err("Není vybraná verze k porovnání.".into());
     }
-    let old_flat = tex_tool("latexpand", &[main], &old)?;
-    let new_flat = tex_tool("latexpand", &[main], &root_dir)?;
+    let old_flat = tex_tool("latexpand", &[main], &old, &run)?;
+    let new_flat = tex_tool("latexpand", &[main], &root_dir, &run)?;
     std::fs::write(dir.join("old.tex"), old_flat).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("new.tex"), new_flat).map_err(|e| e.to_string())?;
     // whole formulas marked, not their insides, which keeps the maths compiling
-    let diff = tex_tool("latexdiff", &["--encoding=utf8", "--math-markup=whole", "old.tex", "new.tex"], &dir)?;
+    let diff = tex_tool("latexdiff", &["--encoding=utf8", "--math-markup=whole", "old.tex", "new.tex"], &dir, &run)?;
     std::fs::write(dir.join("diff.tex"), diff).map_err(|e| e.to_string())?;
     run_tex(&root_dir, &format!("{DIFF_DIR}/diff.tex"), DIFF_DIR, false)
 }
@@ -2921,7 +2978,7 @@ pub fn run() {
             initial_project, lab_start_writing, list_files, list_dirs, create_dir, rename_path, delete_path, import_files,
             hybrid_lab::lab_analyze, hybrid_lab::lab_word_support, docx_import::docx_import, hybrid_lab::lab_crop, hybrid_lab::lab_asset, hybrid_lab::lab_import_image, hybrid_lab::lab_project_image, hybrid_lab::lab_numbers, hybrid_lab::lab_label, hybrid_lab::lab_sources, hybrid_lab::lab_sources_save,
             workspace::read_workspace_settings, workspace::write_workspace_settings,
-            recovery::recovery_save, recovery::recovery_load, recovery::recovery_clear, recovery::recovery_list, workspace::create_template_project,
+            compile_cancel, recovery::recovery_save, recovery::recovery_load, recovery::recovery_clear, recovery::recovery_list, workspace::create_template_project,
             semester_edit::read_semester_details, semester_edit::save_semester_details,
             document_metadata::read_document_details, presentation_edit::save_presentation_details, thesis_edit::save_thesis_details,
             pdf_export::export_pdf,
@@ -3033,22 +3090,22 @@ mod tests {
         let build = dir.join("build");
         let mut log = String::new();
         // No .idx: nothing happens.
-        assert!(!Index::new(build.clone(), "main".into(), now()).sort(&dir, "build", &mut log));
+        assert!(!Index::new(build.clone(), "main".into(), now()).sort(&dir, "build", &mut log, &compile_run::Run::start()));
         // An .idx from an earlier run is not touched.
         std::fs::write(build.join("main.idx"), "\\indexentry{a}{1}\n").unwrap();
-        assert!(!Index::new(build.clone(), "main".into(), now() + std::time::Duration::from_secs(60)).sort(&dir, "build", &mut log));
+        assert!(!Index::new(build.clone(), "main".into(), now() + std::time::Duration::from_secs(60)).sort(&dir, "build", &mut log, &compile_run::Run::start()));
         assert!(log.is_empty());
         // An empty index removes the old one.
         let started = now();
         std::fs::write(build.join("main.idx"), "").unwrap();
         std::fs::write(build.join("main.ind"), "old").unwrap();
         let mut index = Index::new(build.clone(), "main".into(), started);
-        assert!(index.sort(&dir, "build", &mut log));
+        assert!(index.sort(&dir, "build", &mut log, &compile_run::Run::start()));
         assert!(!build.join("main.ind").exists());
-        assert!(!index.sort(&dir, "build", &mut log), "unchanged entries are not sorted again");
+        assert!(!index.sort(&dir, "build", &mut log, &compile_run::Run::start()), "unchanged entries are not sorted again");
         // makeindex that fails (here: no such folder) is reported, the compile goes on without it.
         std::fs::write(build.join("main.idx"), "\\indexentry{a}{1}\n").unwrap();
-        assert!(!index.sort(&dir, "missing", &mut log) && index.failed && index.off);
+        assert!(!index.sort(&dir, "missing", &mut log, &compile_run::Run::start()) && index.failed && index.off);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

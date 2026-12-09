@@ -150,7 +150,7 @@ register(
   },
   { id: "file.export", group: "File", title: "Export for Submission…", run: exportForSubmission, enabled: hasProject },
   { id: "file.response", group: "Review", title: "Response to Reviewers", enabled: hasProject, run: responseLetter },
-  { id: "build.compare", group: "Review", title: "Compare with Earlier Version…", enabled: () => hasProject() && !!mainFile, run: compareWithVersion },
+  { id: "build.compare", group: "Review", title: "Porovnat s dřívější verzí…", enabled: () => hasProject() && !!mainFile, run: compareWithVersion },
   { id: "review.track", group: "Review", title: "Track Changes", keys: "Mod-Shift-e", enabled: hasProject, checked: () => settings.trackChanges, run: toggleTracking },
   { id: "review.comment", group: "Review", title: "Add Comment…", keys: "Mod-Alt-m", enabled: () => !!activeEditor()?.dom.dataset.path?.endsWith(".tex"), run: addComment },
   { id: "review.next", group: "Review", title: "Next Change or Comment", keys: "Mod-Alt-.", enabled: () => !!activeEditor()?.dom.dataset.path?.endsWith(".tex"), run: nextChange },
