@@ -105,7 +105,10 @@ export async function renderOutline() {
     label.className = "outline-label";
     label.textContent = entry.title;
     row.appendChild(label);
-    row.onclick = () => revealLine(entry.file, entry.line);
+    row.onclick = () => {
+      const event=new CustomEvent("lab-outline",{detail:entry,cancelable:true});
+      if(document.dispatchEvent(event))void revealLine(entry.file,entry.line);
+    };
     frag.appendChild(row);
   }
   panel.replaceChildren(frag);

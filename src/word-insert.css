@@ -1,0 +1,109 @@
+/* WORD-INSERT-001: karta Vložení – dialogs, popups and inserted objects on the Word page. */
+.wi-dialog{position:fixed;inset:0;margin:auto;height:fit-content;max-height:90vh;overflow:auto;border:0;border-radius:8px;box-shadow:0 8px 30px #0006;padding:18px 20px;min-width:440px;max-width:min(620px,92vw);font:13px "Segoe UI",system-ui,sans-serif;color:#222;background:#fff}
+.wi-dialog::backdrop{background:#0005}
+.wi-dialog h2{margin:0 0 12px;font-size:16px}
+.wi-row{display:flex;gap:10px;align-items:center;margin:8px 0}
+.wi-row>label{width:90px;flex:none;color:#555}
+.wi-dialog input:not([type=checkbox]),.wi-dialog textarea{flex:1;border:1px solid #bbb;border-radius:4px;padding:5px 8px;font:inherit;background:#fff;color:#222;resize:vertical}
+.wi-dialog input:focus,.wi-dialog textarea:focus{outline:2px solid #4b3a9c;outline-offset:-1px}
+.wi-mono{font-family:Consolas,"Cascadia Mono",monospace!important}
+.wi-sub{color:#666;font-size:12px;margin:6px 0}
+.wi-seg{display:inline-flex;border:1px solid #bbb;border-radius:4px;overflow:hidden}
+.wi-seg button{border:0;border-right:1px solid #bbb;background:#fff;color:#222;padding:4px 10px;font:inherit;cursor:pointer}
+.wi-seg button:last-child{border-right:0}
+.wi-seg button[aria-checked=true]{background:#4b3a9c;color:#fff}
+.wi-palette{display:flex;gap:4px;flex-wrap:wrap;margin:4px 0 4px 100px}
+.wi-palette button{border:1px solid #ccc;border-radius:4px;background:#fff;padding:3px 8px;font:14px "Cambria Math",Georgia,serif;cursor:pointer}
+.wi-palette button:hover{background:#efeaff;border-color:#4b3a9c}
+.wi-preview{border:1px dashed #bbb;border-radius:6px;padding:12px;min-height:54px;text-align:center;background:#fafafe;overflow-x:auto}
+.wi-buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.wi-buttons button{padding:6px 14px;border-radius:5px;border:1px solid #bbb;background:#fff;color:#222;font:inherit;cursor:pointer}
+.wi-buttons .wi-primary{background:#4b3a9c;color:#fff;border-color:#4b3a9c;font-weight:600}
+.wi-buttons .wi-danger{margin-right:auto}
+.wi-danger{color:#b3261e!important}
+.wi-error{color:#b3261e;margin:8px 0 0;font-size:12.5px}
+.wi-file{color:#444;overflow-wrap:anywhere}
+.wi-thumb{max-width:160px;max-height:90px;border:1px solid #ddd;border-radius:3px}
+
+.wi-popup{position:fixed;z-index:60;background:#fff;color:#222;border:1px solid #ccc;box-shadow:0 4px 14px #0003;border-radius:6px;padding:10px;font:12px "Segoe UI",system-ui,sans-serif}
+.wi-grid{display:grid;grid-template-columns:repeat(8,18px);gap:3px;margin:6px 0}
+.wi-cell{width:18px;height:18px;padding:0;border:1px solid #bbb;background:#fff;border-radius:2px;cursor:pointer}
+.wi-cell.on{background:#d9cff8;border-color:#4b3a9c}
+.wi-check{display:flex;gap:6px;align-items:center;margin-top:4px}
+.wi-symbols{display:grid;grid-template-columns:repeat(9,30px);gap:3px}
+.wi-symbols button{width:30px;height:30px;border:1px solid #ddd;border-radius:4px;background:#fff;font:16px Georgia,"Cambria Math",serif;cursor:pointer;color:#222}
+.wi-symbols button:hover,.wi-symbols button:focus{background:#efeaff;border-color:#4b3a9c}
+.wi-symbols .wi-math{font-style:italic;color:#3a2d80}
+
+/* Objects on the page; the numbers are the template's (WORD-NUM-001), shown from data-num. */
+#lab-blocks{counter-reset:lab-fn}
+.lab-page .lab-object[data-object]{padding:2px 0;margin:2px 0}
+/* The tools and the source link float, so a hidden row never leaves an empty gap in the page. */
+.lab-page .lab-object:is([data-object],[data-word=pagebreak])>.lab-source-link{position:absolute;right:0;bottom:0;background:var(--panel);z-index:1}
+.lab-page .lab-object[data-object]:hover{background:#f7f5ff}
+.lab-eq{display:block;width:100%;position:relative;border:0;background:none;padding:6px 52px;margin:0;color:inherit;cursor:pointer;font:inherit;text-align:center;border-radius:4px}
+.lab-eq:hover,.lab-eq:focus-visible{outline:1px dashed #4b3a9c;outline-offset:2px}
+.lab-eq.numbered::after{content:"(" attr(data-num) ")";position:absolute;right:4px;top:50%;transform:translateY(-50%);font-style:normal}
+.lab-eq .katex-display{margin:0}
+.lab-table{border-collapse:collapse;margin:6px auto 4px;font-size:.95em}
+.lab-table td,.lab-table th{border:1px solid #888;padding:4px 14px;min-width:3em;text-align:left;vertical-align:top}
+.lab-table th{font-weight:700;background:#f3f3f6}
+.lab-table td:focus,.lab-table th:focus{outline:2px solid #4b3a9c;outline-offset:-2px;background:#f6f3ff}
+.lab-cap{text-align:center;font-size:.86em;color:#444;margin:2px 0 6px}
+.lab-cap-table::before{content:"Tabulka ";font-weight:600}
+.lab-cap-figure::before{content:"Obrázek ";font-weight:600}
+.lab-cap-num{font-weight:600}
+.lab-cap-num::before{content:attr(data-num)}
+.lab-cap-num::after{content:": ";white-space:pre;color:#444}
+/* old: from the last compile, the text changed since. new: not numbered by the template yet. */
+.lab-cap-num[data-number=old]::before,.lab-ref[data-number=old] .lab-num,.lab-eq[data-number=old]::after{color:#73737d;border-bottom:2px dotted #b58a00}
+.lab-cap-num[data-number=new]::before,.lab-ref[data-number=new] .lab-num,.lab-eq[data-number=new]::after{background:#fff2c4;color:#6b4f00;border-radius:3px;padding:0 4px}
+/* WORD-UNLOCK-003: pictures side by side (subfigure, minipage), each with its caption and its own number or letter. */
+.lab-fig-parts{display:flex;flex-wrap:wrap;justify-content:center;align-items:flex-end;gap:12px}
+.lab-fig-part{flex:1 1 40%;min-width:160px;max-width:100%}
+.lab-part-num{font-weight:600}
+.lab-part-num::before{content:attr(data-num)}
+.lab-part-num::after{content:": ";white-space:pre;color:#444}
+.lab-cap-part .lab-part-num::after{content:" "}
+.lab-part-num[data-number=old]::before{color:#73737d;border-bottom:2px dotted #b58a00}
+.lab-part-num[data-number=new]::before{background:#fff2c4;color:#6b4f00;border-radius:3px;padding:0 4px}
+.lab-cap-text{outline:none;border-bottom:1px dashed transparent;padding:0 2px}
+.lab-cap-text:hover{border-bottom-color:#aaa}
+.lab-cap-text:focus{border-bottom-color:#4b3a9c;background:#f6f3ff}
+.lab-page .lab-object img.lab-fig-img{display:block;margin:4px auto;max-width:100%;height:auto;cursor:default}
+.lab-fig-missing{text-align:center;color:#b3261e;font-size:.85em;padding:12px;border:1px dashed #d99}
+.lab-obj-tools{position:absolute;z-index:5;top:calc(100% - 2px);left:50%;transform:translateX(-50%);width:max-content;max-width:100%;display:flex;gap:4px;flex-wrap:wrap;justify-content:center;align-items:center;padding:3px 6px;background:#fff;border:1px solid #d6d4e2;border-radius:6px;box-shadow:0 3px 10px #0002;font:12px "Segoe UI",system-ui,sans-serif;color:#555;visibility:hidden;opacity:0;transition:opacity .12s,visibility 0s}
+/* A short delay: passing the mouse over an object to the text below must not put the buttons in the way. */
+.lab-object[data-object]:hover .lab-obj-tools{visibility:visible;opacity:1;transition-delay:.25s}
+.lab-object[data-object]:focus-within .lab-obj-tools{visibility:visible;opacity:1;transition-delay:0s}
+.lab-obj-tools button{border:1px solid #ccc;border-radius:4px;background:#fff;padding:2px 8px;font:inherit;cursor:pointer;color:#333}
+.lab-obj-tools button[aria-pressed=true]{background:#4b3a9c;color:#fff;border-color:#4b3a9c}
+.lab-obj-tools button:disabled{opacity:.4;cursor:default}
+.lab-obj-tools .wi-bold{font-weight:800}
+.lab-obj-tools button svg{display:block;margin:2px 0}
+.lab-obj-tools button:hover:not(:disabled){border-color:#4b3a9c}
+
+/* Inline atoms inside the text. */
+.lab-math{cursor:pointer;padding:0 1px;border-radius:3px}
+.lab-math:hover{background:#efeaff}
+sup.lab-fn{counter-increment:lab-fn;color:#4b3a9c;font:700 .7em "Segoe UI",system-ui,sans-serif;cursor:pointer;padding:0 1px}
+sup.lab-fn::before{content:counter(lab-fn)}
+sup.lab-fn:hover{background:#efeaff;border-radius:3px}
+.lab-footnotes{border-top:1px solid #bbb;width:40%;margin:22px 0 0;padding:6px 0 0 1.6em;font-size:.8em;color:#444}
+.lab-footnotes li{margin:2px 0}
+/* WORD-UNLOCK-001: figures, tables and formulas the author wrote; only their marked places can be edited. */
+.lab-cap-rich{display:inline-block;outline:none;border-bottom:1px dashed #aaa;padding:0 2px;min-width:4em;text-align:left;vertical-align:top}
+.lab-cap-rich .ProseMirror{outline:none;white-space:pre-wrap}
+.lab-cap-rich .ProseMirror p{margin:0}
+.lab-cap-rich:focus-within{border-bottom-color:#4b3a9c;background:#f6f3ff}
+.lab-cap-locked{color:#555}
+.lab-foreign-table td.lab-cell-bold{font-weight:700}
+.lab-foreign-table td.lab-cell-italic{font-style:italic}
+.lab-foreign-table td.lab-cell-locked{background:#eeedf3;color:#555;cursor:not-allowed}
+.lab-obj-note{text-align:center;font-size:.78em;color:#666;margin:0 0 6px;padding:0 7.5em;white-space:normal;overflow-wrap:anywhere}
+/* WORD-UNLOCK-002: a formula in a cell of the author's table opens the formula dialog. */
+.lab-foreign-table td.lab-cell-math{cursor:pointer}
+.lab-foreign-table td.lab-cell-math:hover,.lab-foreign-table td.lab-cell-math:focus{outline:2px solid #b9b0e6;outline-offset:-2px}
+.lab-foreign-table td.lab-cell-locked:focus{outline:2px solid #d6d4e2;outline-offset:-2px}
+/* Row numbers of align and gather from a compile of an older text: dotted like the other old numbers. */
+.lab-eq-rows[data-rows-state=old] .katex-tag .mord.text{color:#73737d;border-bottom:2px dotted #b58a00}

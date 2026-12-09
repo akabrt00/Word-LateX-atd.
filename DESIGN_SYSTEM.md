@@ -38,3 +38,16 @@ Klávesnicové otevření/zavření AI centra, aria-expanded a pojmenované ovla
 ## Identita
 
 Vlastní ikona listu a fialové plochy v src-tauri/icons/icon.svg, bez oficiálního loga. TUL Mono se nedistribuuje. Nezávislost projektu je uvedena na úvodní obrazovce i v About. Podmínky použití názvu, ochranných známek, oficiálních log a fontů je nutné před veřejným vydáním potvrdit s držiteli práv; dosavadní audit nenalezl výslovné udělení distribučních práv pro tuto aplikaci.
+
+## Izolovaný Hybrid Lab WORD-UX-001
+
+**Papír.** Souvislá plocha používá při 100 % šířku 210 mm v CSS. Režim Na šířku se přizpůsobí dostupnému prostoru až do této šířky. Přirozené řádkování, odsazení a proporční patkové písmo odlišují rukopis od ovládacích prvků a zdrojového kódu. Autoritativní sazbu poskytuje místní kompilátor.
+
+**Nástroje.** Přepínač pracovního režimu zůstává nahoře. Formátování a měřítko mají společnou přichycenou lištu nad papírem. Kontextové tlačítko ořezu leží u obrázku. Akce PDF používají existující exportní a zobrazovací cestu Writeru. Dostupnost formátování vychází z výběru a historie z CodeMirroru.
+
+**Navigace.** Soubory a Struktura sdílejí levý panel. Stávající osnova čte i neuložený zdroj. U aktuální kapitoly se řádek mapuje na platný rozsah projekce. Zobrazení Word a Hybrid mohou sdílet stejný aktuální editor. Změny zdrojového bufferu stále vyvolávají revizně hlídanou obnovu projekce.
+
+**Motiv a velikost okna.** Papír, nástroje, kontrast textu a fokus používají barvy aktivního motivu. V menším okně Hybrid přeskupí zdroj a rukopis pod sebe. PDF lze skrýt samostatně. Spouštěč pro psaní otevírá kopii s vypnutým náhledem a aktivní osnovou.
+
+**Hranice.** Vizuální editor stále přijímá původní konzervativní rozsahy z ověřené testovací kapitoly. Chráněný kód má monospace zobrazení a okraj. Kliknutí na objekt umožní dohledat zdroj. Žádné nové závislosti ani alternativní formáty ukládání.
+

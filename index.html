@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TUL Writer</title>
+  <title>TUL Writer – Hybrid Lab</title>
   <link rel="stylesheet" href="/src/style.css" />
   <!-- light or dark before the first paint; appearance.ts applies the full theme moments later -->
   <script>try { if (localStorage.getItem("scribe.themeBase") === "light") document.documentElement.dataset.theme = "light"; } catch {}</script>
@@ -11,22 +11,55 @@
 <body>
   <section id="welcome">
     <div class="welcome-drag" data-tauri-drag-region></div>
-    <div class="welcome-panel"><h1 class="tul-brand">TUL <span>Writer</span></h1><p class="tul-subtitle">Začněte novým dokumentem nebo pokračujte v rozepsané práci.</p>
-      <div class="welcome-actions">
-        <button id="welcome-new" class="btn btn-primary btn-lg" title="Založit dokument z vybrané šablony">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
-          Nový dokument
-        </button>
-        <button id="welcome-open" class="btn btn-outline btn-lg">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.25a1 1 0 011-1h3l1.5 1.5H13a1 1 0 011 1v6.5a1 1 0 01-1 1H3a1 1 0 01-1-1v-8z"/></svg>
-          Otevřít projekt
-        </button>
+    <!-- WORD-START-003: the welcome with the typing demo comes first (first start, or "Ukázka"); "Začít" leads to the start screen. -->
+    <div id="welcome-intro" class="welcome-intro" hidden>
+    <div class="welcome-panel"><h1 class="tul-brand">TUL <span>Writer</span></h1><p class="tul-subtitle">Pište závěrečnou práci jako ve Wordu, výsledek je čistý LaTeX a PDF podle šablony TUL.</p>
+      <button id="welcome-start" class="btn btn-primary btn-lg welcome-start" type="button">Začít <span aria-hidden="true">→</span></button>
+      <label class="welcome-intro-always"><input id="welcome-intro-always" type="checkbox" /> Ukazovat uvítání při každém spuštění</label>
+      <p class="welcome-version">TUL Writer <span class="app-version"></span> · Základ Scribe (MIT)</p><p class="tul-independent">Nezávislý studentský projekt. Nejde o oficiální software Technické univerzity v Liberci.</p>
+    </div>
+    <section id="welcome-demo" class="welcome-demo" aria-label="Ukázka psaní v TUL Writeru">
+      <header class="welcome-demo-heading"><span>Od textu k dokumentu</span><button id="welcome-demo-replay" class="welcome-import-link" type="button">Přehrát znovu</button></header>
+      <div class="welcome-demo-body" aria-hidden="true">
+        <div class="welcome-demo-code"><span class="welcome-demo-label">LaTeX</span><pre id="welcome-demo-source"></pre></div>
+        <div class="welcome-demo-page"><div id="welcome-demo-paper"></div></div>
       </div>
-      <button id="welcome-import" class="welcome-import-link" title="Importovat ZIP z Overleafu nebo projekt z Git repozitáře">Importovat projekt…</button>
+      <p class="welcome-demo-note">Ilustrační ukázka · výsledné PDF se sází při kompilaci.</p>
+    </section>
+    </div>
+    <div id="start" class="start">
+      <header class="start-head">
+        <div><h1 class="tul-brand start-brand">TUL <span>Writer</span></h1><p id="start-greeting" class="start-greeting">Dobrý den</p></div>
+        <div class="start-head-actions">
+          <button id="start-about" class="btn btn-outline" type="button" title="Jméno, fakulta a studijní program pro nové práce">👤 O mně</button>
+          <button id="welcome-open" class="btn btn-outline" type="button">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.25a1 1 0 011-1h3l1.5 1.5H13a1 1 0 011 1v6.5a1 1 0 01-1 1H3a1 1 0 01-1-1v-8z"/></svg>
+            Otevřít
+          </button>
+          <button id="welcome-import" class="btn btn-outline" type="button" title="Importovat ZIP z Overleafu nebo projekt z Git repozitáře">Importovat…</button>
+          <button id="start-demo" class="welcome-import-link" type="button">▶ Ukázka</button>
+        </div>
+      </header>
       <p id="welcome-error" class="welcome-error" role="alert" hidden></p>
-      <section id="recent" class="welcome-section" hidden>
-        <h2>Poslední projekty</h2>
-        <ul id="recent-list" class="welcome-list"></ul>
+      <section class="start-new" aria-labelledby="start-new-title">
+        <div class="start-section-head"><h2 id="start-new-title">Nová</h2>
+          <span><button id="welcome-new" class="welcome-import-link" type="button" title="Založit dokument z výchozí šablony">Nový dokument…</button>
+          <button id="start-more" class="welcome-import-link" type="button">Další šablony →</button></span></div>
+        <div id="start-cards" class="start-cards"></div>
+        <button id="start-about-hint" class="start-about-hint" type="button" hidden></button>
+      </section>
+      <section class="start-recent" aria-labelledby="start-recent-title">
+        <h2 id="start-recent-title" class="start-recent-title">Práce</h2>
+        <div class="start-recent-bar">
+          <div class="start-tabs" role="group" aria-label="Které práce ukázat">
+            <button id="start-tab-recent" class="start-tab" type="button" aria-pressed="true">Poslední</button>
+            <button id="start-tab-starred" class="start-tab" type="button" aria-pressed="false">Oblíbené</button>
+          </div>
+          <label class="start-search"><span class="sr-only">Vyhledat práci</span><input id="start-search" type="search" placeholder="🔍 Vyhledat práci" autocomplete="off" /></label>
+        </div>
+        <div class="start-list-head" aria-hidden="true"><span>Název</span><span>Otevřeno</span></div>
+        <ul id="start-recent-list" class="start-list"></ul>
+        <p id="start-recent-empty" class="start-empty" hidden></p>
       </section>
       <details id="welcome-options" class="welcome-options">
         <summary>Další možnosti</summary>
@@ -40,16 +73,8 @@
         <ul id="shortcut-list" class="welcome-list shortcuts"></ul>
       </section>
       </details>
-      <p class="welcome-version">TUL Writer <span class="app-version"></span> · Základ Scribe (MIT)</p><p class="tul-independent">Nezávislý studentský projekt. Nejde o oficiální software Technické univerzity v Liberci.</p>
+      <p class="welcome-version">TUL Writer <span class="app-version"></span> · Základ Scribe (MIT) · Nezávislý studentský projekt, nejde o oficiální software TUL.</p>
     </div>
-    <section id="welcome-demo" class="welcome-demo" aria-label="Ukázka psaní v TUL Writeru">
-      <header class="welcome-demo-heading"><span>Od textu k dokumentu</span><button id="welcome-demo-replay" class="welcome-import-link" type="button">Přehrát znovu</button></header>
-      <div class="welcome-demo-body" aria-hidden="true">
-        <div class="welcome-demo-code"><span class="welcome-demo-label">LaTeX</span><pre id="welcome-demo-source"></pre></div>
-        <div class="welcome-demo-page"><div id="welcome-demo-paper"></div></div>
-      </div>
-      <p class="welcome-demo-note">Ilustrační ukázka · výsledné PDF se sází při kompilaci.</p>
-    </section>
   </section>
 
   <div id="app" class="hidden">
@@ -64,14 +89,19 @@
       <span class="tb-drag" data-tauri-drag-region></span>
     </header>
     <header id="toolbar">
-      <nav id="menubar" aria-label="Application menu"></nav>
+      <strong class="hybrid-label">Hybrid Lab</strong>
+      <div id="lab-modes" role="group" aria-label="Režim úprav">
+        <button type="button" class="btn" data-mode="latex" aria-pressed="true">LaTeX</button>
+        <button type="button" class="btn" data-mode="hybrid" aria-pressed="false">Hybrid</button>
+        <button type="button" class="btn" data-mode="word" aria-pressed="false">Word</button>
+      </div><nav id="menubar" aria-label="Application menu"></nav>
       <span class="tb-spacer"></span><button id="btn-semester-details" class="btn" title="Upravit údaje semestrální práce nebo prezentace TUL">Údaje práce</button><button id="tul-ai-toggle" class="btn" aria-controls="tul-ai-center" aria-expanded="false">AI centrum</button>
       <button id="btn-run-file" class="btn" title="Run this Python file in the terminal (⌘R)" hidden>
         <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 2.8v10.4a.6.6 0 00.9.5l8.4-5.2a.6.6 0 000-1L5.4 2.3a.6.6 0 00-.9.5z"/></svg>
         Run file
       </button>
       <button id="btn-run" class="btn" title="Run every notebook that produces figures (⇧⌘↵)">Run notebooks</button>
-      <button id="btn-save" class="btn" title="Uložit změny v hlavním i bočním editoru (⌘S)" disabled>Uložit <kbd>⌘S</kbd></button>
+      <button id="btn-hybrid" class="btn">Oříznout obrázek…</button><button id="btn-save" class="btn" title="Uložit změny v hlavním i bočním editoru (⌘S)" disabled>Uložit <kbd>⌘S</kbd></button>
       <button id="btn-compile" class="btn btn-primary" title="Uložit otevřené změny a obnovit náhled dokumentu (⌘↵)">Překompilovat <kbd>⌘↵</kbd></button>
       <button id="btn-settings" class="icon-btn" title="Settings" aria-label="Settings" aria-haspopup="true">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 5h5.5M12 5h1.5M2.5 11h1.5M8 11h5.5"/><circle cx="10" cy="5" r="1.75"/><circle cx="6" cy="11" r="1.75"/></svg>
@@ -105,11 +135,11 @@
             </span>
           </div>
           <div id="files-panel" role="tabpanel">
-            <div id="files"></div>
+            <div class="ux-nav"><button id="ux-files" aria-pressed="true">Soubory</button><button id="ux-outline" aria-pressed="false">Struktura</button></div><div id="files"></div>
             <section id="file-outline">
               <button id="outline-toggle" class="outline-head" aria-expanded="true" aria-controls="outline-panel">
                 <svg class="chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 4.5L10 8l-3.5 3.5"/></svg>
-                File outline
+                Struktura dokumentu
               </button>
               <div id="outline-panel"></div>
             </section>
@@ -138,6 +168,41 @@
           <p>Pick one from the list, or press <kbd>⌘</kbd><kbd>P</kbd> to go to a file.</p>
         </div>
         <div id="editor"></div>
+        <section id="lab-projection" aria-labelledby="lab-projection-title" hidden>
+          
+            <h2 id="lab-projection-title" class="ux-sr">Vizuální editor</h2>
+            
+            <div id="word-toolbar" role="toolbar" aria-label="Pás karet">
+              <div class="rb-tabs">
+                <div role="tablist" aria-label="Karty"><button type="button" class="rb-tab rb-file" id="rb-tab-file" aria-haspopup="dialog" title="Soubor: otevřít, uložit, exportovat PDF, údaje práce">Soubor</button><button type="button" role="tab" aria-selected="true" class="rb-tab" id="rb-tab-home" aria-controls="rb-panel-home">Domů</button><button type="button" role="tab" aria-selected="false" class="rb-tab" id="rb-tab-insert" aria-controls="rb-panel-insert" tabindex="-1">Vložení</button><button type="button" role="tab" aria-selected="false" class="rb-tab" id="rb-tab-refs" aria-controls="rb-panel-refs" tabindex="-1">Reference</button><button type="button" role="tab" aria-selected="false" class="rb-tab" id="rb-tab-review" aria-controls="rb-panel-review" tabindex="-1">Revize</button><button type="button" role="tab" aria-selected="false" class="rb-tab rb-later" disabled title="Připravujeme">Zobrazení</button><button type="button" role="tab" aria-selected="false" class="rb-tab rb-later" disabled title="Připravujeme">PDF</button></div>
+                <div class="rb-quick"><div class="rb-find"><input id="word-find" type="search" placeholder="Najít (Ctrl+F)" aria-label="Najít v textu"><button type="button" class="rb-btn" id="word-find-next" aria-label="Najít další" title="Najít další (Enter)"><span class="rb-ico" aria-hidden="true">↓</span></button><span id="word-find-count" class="rb-hint" aria-live="polite"></span></div><button type="button" class="rb-btn" id="word-undo" aria-label="Zpět" title="Zpět (Ctrl+Z)"><span class="rb-ico" aria-hidden="true">↶</span></button><button type="button" class="rb-btn" id="word-redo" aria-label="Znovu" title="Znovu (Ctrl+Y)"><span class="rb-ico" aria-hidden="true">↷</span></button></div><div class="rb-view"><label class="ux-split">Zdroj <input aria-label="Šířka zdroje" id="ux-split" type="range" min="25" max="70" value="44"></label><label>Měřítko <select id="ux-scale"><option value="fit">Na šířku</option><option value="0.8">80 %</option><option value="1">100 %</option><option value="1.25">125 %</option><option value="1.5">150 %</option></select></label><button id="ux-preview" class="btn">Náhled PDF</button><button id="ux-export" class="btn">Uložit PDF</button></div>
+              </div>
+              <div class="rb-panel" id="rb-panel-home" role="tabpanel" aria-labelledby="rb-tab-home">
+                <div class="rb-group" role="group" aria-label="Práce"><div class="rb-body"><button type="button" class="rb-big" id="word-details" aria-label="Údaje práce" title="Název, autor, vedoucí, fakulta, studijní program a PDF zadání ze STAGu" aria-haspopup="dialog"><span class="rb-ico" aria-hidden="true">🎓</span><span class="rb-txt" aria-hidden="true">Údaje práce</span></button></div><div class="rb-label">Práce</div></div>
+                <div class="rb-group" role="group" aria-label="Schránka"><div class="rb-body"><button type="button" class="rb-big" id="word-paste" aria-label="Vložit" title="Vložit text ze schránky. Formátování z Wordu a webu zachová Ctrl+V." disabled><span class="rb-ico" aria-hidden="true">📋</span><span class="rb-txt" aria-hidden="true">Vložit</span></button><div class="rb-col"><button type="button" class="rb-btn" id="word-cut" aria-label="Vyjmout" title="Vyjmout (Ctrl+X)" disabled><span class="rb-ico" aria-hidden="true">✂</span><span class="rb-txt" aria-hidden="true">Vyjmout</span></button><button type="button" class="rb-btn" id="word-copy" aria-label="Kopírovat" title="Kopírovat (Ctrl+C)" disabled><span class="rb-ico" aria-hidden="true">⧉</span><span class="rb-txt" aria-hidden="true">Kopírovat</span></button></div></div><div class="rb-label">Schránka</div></div>
+                <div class="rb-group" role="group" aria-label="Písmo"><div class="rb-body"><div class="rb-col"><div class="rb-row"><button type="button" class="rb-btn" data-format="bold" aria-label="Tučně" title="Tučně (Ctrl+B) · \textbf" disabled><span class="rb-ico" aria-hidden="true"><b>B</b></span></button><button type="button" class="rb-btn" data-format="italic" aria-label="Kurzíva" title="Kurzíva (Ctrl+I) · \textit" disabled><span class="rb-ico" aria-hidden="true"><i>I</i></span></button><button type="button" class="rb-btn" data-format="underline" aria-label="Podtržení" title="Podtržení (Ctrl+U) · \underline" disabled><span class="rb-ico" aria-hidden="true"><u>U</u></span></button><button type="button" class="rb-btn" data-format="sup" aria-label="Horní index" title="Horní index · \textsuperscript" disabled><span class="rb-ico" aria-hidden="true">x²</span></button><button type="button" class="rb-btn" data-format="sub" aria-label="Dolní index" title="Dolní index · \textsubscript" disabled><span class="rb-ico" aria-hidden="true">x₂</span></button></div><div class="rb-row"><button type="button" class="rb-btn" data-format="smallcaps" aria-label="Kapitálky" title="Kapitálky · \textsc" disabled><span class="rb-ico" aria-hidden="true"><span class="lab-sc">Kap</span></span><span class="rb-txt" aria-hidden="true"><span class="lab-sc">itálky</span></span></button><button type="button" class="rb-btn" data-format="mono" aria-label="Strojopis" title="Strojopis · \texttt" disabled><span class="rb-ico" aria-hidden="true"><code>Tt</code></span><span class="rb-txt" aria-hidden="true"><code>Strojopis</code></span></button><button type="button" class="rb-btn" data-format="clear" aria-label="Zrušit formát" title="Zrušit formát" disabled><span class="rb-ico" aria-hidden="true">⌫</span><span class="rb-txt" aria-hidden="true">Zrušit formát</span></button></div><div class="rb-hint">Písmo a velikost určuje šablona TUL</div></div></div><div class="rb-label">Písmo</div></div>
+                <div class="rb-group" role="group" aria-label="Odstavec"><div class="rb-body"><div class="rb-col"><div class="rb-row"><button type="button" class="rb-btn" data-list="bullet_list" aria-label="Odrážky" title="Odrážky (Ctrl+Shift+8)" disabled><span class="rb-ico" aria-hidden="true">•</span><span class="rb-txt" aria-hidden="true">Odrážky</span></button><button type="button" class="rb-btn" data-list="ordered_list" aria-label="Číslování" title="Číslování (Ctrl+Shift+7)" disabled><span class="rb-ico" aria-hidden="true">1.</span><span class="rb-txt" aria-hidden="true">Číslování</span></button><button type="button" class="rb-btn" data-level="-1" aria-label="Snížit úroveň seznamu" title="Snížit úroveň seznamu (Shift+Tab)" disabled><span class="rb-ico" aria-hidden="true">⇤</span></button><button type="button" class="rb-btn" data-level="1" aria-label="Zvýšit úroveň seznamu" title="Zvýšit úroveň seznamu (Tab)" disabled><span class="rb-ico" aria-hidden="true">⇥</span></button></div><div class="rb-row"><button type="button" class="rb-btn" id="word-break" aria-label="Zalomení řádku" title="Zalomení řádku – nový řádek ve stejném odstavci (Shift+Enter) · \newline" disabled><span class="rb-ico" aria-hidden="true">↵</span><span class="rb-txt" aria-hidden="true">Zalomení řádku</span></button></div></div></div><div class="rb-label">Odstavec</div></div>
+                <div class="rb-group rb-last" role="group" aria-label="Styly"><div class="rb-body"><div class="rb-styles" id="word-styles"><button type="button" class="rb-style rb-s0" data-style="0" aria-pressed="false" aria-label="Styl Normální" disabled title="Normální"><span class="rb-aa" aria-hidden="true">Aa</span><span class="rb-txt" aria-hidden="true">Normální</span><span class="rb-short" aria-hidden="true">Text</span></button><button type="button" class="rb-style rb-s1" data-style="1" aria-pressed="false" aria-label="Styl Nadpis 1" disabled title="Nadpis 1"><span class="rb-aa" aria-hidden="true">Aa</span><span class="rb-txt" aria-hidden="true">Nadpis 1</span><span class="rb-short" aria-hidden="true">N1</span></button><button type="button" class="rb-style rb-s2" data-style="2" aria-pressed="false" aria-label="Styl Nadpis 2" disabled title="Nadpis 2"><span class="rb-aa" aria-hidden="true">Aa</span><span class="rb-txt" aria-hidden="true">Nadpis 2</span><span class="rb-short" aria-hidden="true">N2</span></button><button type="button" class="rb-style rb-s3" data-style="3" aria-pressed="false" aria-label="Styl Nadpis 3" disabled title="Nadpis 3"><span class="rb-aa" aria-hidden="true">Aa</span><span class="rb-txt" aria-hidden="true">Nadpis 3</span><span class="rb-short" aria-hidden="true">N3</span></button></div></div><div class="rb-label">Styly</div></div>
+              </div>
+              <div class="rb-panel" id="rb-panel-insert" role="tabpanel" aria-labelledby="rb-tab-insert" hidden>
+                <div class="rb-group" role="group" aria-label="Stránky"><div class="rb-body"><button type="button" class="rb-big" id="wi-pagebreak" aria-label="Konec stránky" title="Konec stránky · \newpage" disabled><span class="rb-ico" aria-hidden="true">⤓</span><span class="rb-txt" aria-hidden="true">Konec stránky</span></button></div><div class="rb-label">Stránky</div></div>
+                <div class="rb-group" role="group" aria-label="Tabulky"><div class="rb-body"><button type="button" class="rb-big" id="wi-table" aria-label="Tabulka ▾" title="Vložit tabulku: velikost vyberete v mřížce · table, tabular" disabled aria-haspopup="dialog"><span class="rb-ico" aria-hidden="true">▦</span><span class="rb-txt" aria-hidden="true">Tabulka ▾</span></button></div><div class="rb-label">Tabulky</div></div>
+                <div class="rb-group" role="group" aria-label="Ilustrace"><div class="rb-body"><button type="button" class="rb-big" id="wi-figure" aria-label="Obrázek" title="Vložit obrázek ze souboru s popiskem · figure, \includegraphics" disabled aria-haspopup="dialog"><span class="rb-ico" aria-hidden="true">🖼</span><span class="rb-txt" aria-hidden="true">Obrázek</span></button></div><div class="rb-label">Ilustrace</div></div>
+                <div class="rb-group" role="group" aria-label="Symboly"><div class="rb-body"><button type="button" class="rb-big" id="wi-equation" aria-label="Rovnice" title="Vložit rovnici s náhledem · equation" disabled aria-haspopup="dialog"><span class="rb-ico" aria-hidden="true">∑</span><span class="rb-txt" aria-hidden="true">Rovnice</span></button><button type="button" class="rb-big" id="wi-symbol" aria-label="Symbol ▾" title="Vložit častý znak nebo symbol" disabled aria-haspopup="menu"><span class="rb-ico" aria-hidden="true">Ω</span><span class="rb-txt" aria-hidden="true">Symbol ▾</span></button></div><div class="rb-label">Symboly</div></div>
+                <div class="rb-group rb-last" role="group" aria-label="Poznámky"><div class="rb-body"><button type="button" class="rb-big" id="wi-footnote" aria-label="Poznámka pod čarou" title="Vložit poznámku pod čarou u kurzoru · \footnote" disabled aria-haspopup="dialog"><span class="rb-ico" aria-hidden="true">¹</span><span class="rb-txt" aria-hidden="true">Poznámka pod čarou</span></button></div><div class="rb-label">Poznámky</div></div>
+              </div>
+              <div class="rb-panel" id="rb-panel-refs" role="tabpanel" aria-labelledby="rb-tab-refs" hidden>
+                <div class="rb-group" role="group" aria-label="Odkazy v textu"><div class="rb-body"><button type="button" class="rb-big" id="wr-link" aria-label="Odkaz na…" title="Vložit odkaz na tabulku, obrázek, rovnici nebo nadpis · \ref" disabled aria-haspopup="dialog"><span class="rb-ico" aria-hidden="true">🔗</span><span class="rb-txt" aria-hidden="true">Odkaz na…</span></button><button type="button" class="rb-big" id="wr-goto" aria-label="Přejít na cíl" title="Přejít na to, kam vede odkaz u kurzoru" disabled><span class="rb-ico" aria-hidden="true">⇥</span><span class="rb-txt" aria-hidden="true">Přejít na cíl</span></button><button type="button" class="rb-big" id="wr-missing" aria-label="Chybějící odkazy" title="Najít odkaz, jehož cíl byl smazán, nebo citaci bez zdroje" disabled><span class="rb-ico" aria-hidden="true">⚠</span><span class="rb-txt" id="wr-missing-count" aria-live="polite">Chybějící (0)</span></button></div><div class="rb-label">Odkazy v textu</div></div>
+                <div class="rb-group rb-last" role="group" aria-label="Citace a literatura"><div class="rb-body"><button type="button" class="rb-big" id="wc-cite" aria-label="Vložit citaci" title="Vložit citaci zdroje k místu s kurzorem · \cite" disabled aria-haspopup="dialog"><span class="rb-ico" aria-hidden="true">❝</span><span class="rb-txt" aria-hidden="true">Vložit citaci</span></button><button type="button" class="rb-big" id="wc-sources" aria-label="Zdroje" title="Přidat a upravit zdroje práce" disabled aria-haspopup="dialog"><span class="rb-ico" aria-hidden="true">📖</span><span class="rb-txt" aria-hidden="true">Zdroje</span></button></div><div class="rb-label">Citace a literatura</div></div>
+              </div>
+              <div class="rb-panel" id="rb-panel-review" role="tabpanel" aria-labelledby="rb-tab-review" hidden>
+                <div class="rb-group" role="group" aria-label="Sledování"><div class="rb-body"><button type="button" class="rb-big" id="wv-track" aria-pressed="false" aria-label="Sledovat změny" title="Psaní se uloží jako přidaný text, mazání jako smazaný · dded, deleted (balíček changes)" disabled aria-haspopup="dialog"><span class="rb-ico" aria-hidden="true">✎</span><span class="rb-txt" aria-hidden="true">Sledovat změny</span></button></div><div class="rb-label">Sledování</div></div><div class="rb-group" role="group" aria-label="Komentáře"><div class="rb-body"><button type="button" class="rb-big" id="wv-comment" aria-label="Nový komentář" title="Komentář k vybranému textu, bez výběru u kurzoru · \highlight, \comment (balíček changes)" disabled aria-haspopup="dialog"><span class="rb-ico" aria-hidden="true">💬</span><span class="rb-txt" aria-hidden="true">Nový komentář</span></button><div class="rb-col"><button type="button" class="rb-btn" id="wv-next" aria-label="Další komentář nebo změna" title="Přejít na další komentář nebo změnu" disabled><span class="rb-ico" aria-hidden="true">↓</span><span class="rb-txt" aria-hidden="true">Další</span></button><button type="button" class="rb-btn" id="wv-resolve" aria-label="Vyřešit komentář" title="Odstranit komentář u kurzoru; zvýrazněný text zůstane" disabled><span class="rb-ico" aria-hidden="true">✓</span><span class="rb-txt" aria-hidden="true">Vyřešit</span></button></div></div><div class="rb-label">Komentáře</div></div>
+                <div class="rb-group rb-last" role="group" aria-label="Změny"><div class="rb-body"><button type="button" class="rb-big" id="wv-accept" aria-label="Přijmout změnu" title="Přijmout změnu u kurzoru · \added, \deleted, \replaced" disabled><span class="rb-ico" aria-hidden="true">✔</span><span class="rb-txt" aria-hidden="true">Přijmout</span></button><button type="button" class="rb-big" id="wv-reject" aria-label="Odmítnout změnu" title="Odmítnout změnu u kurzoru" disabled><span class="rb-ico" aria-hidden="true">✖</span><span class="rb-txt" aria-hidden="true">Odmítnout</span></button><button type="button" class="rb-big" id="wv-accept-all" aria-label="Přijmout vše v souboru" title="Přijmout všechny sledované změny v tomto souboru; komentáře zůstanou" disabled aria-haspopup="dialog"><span class="rb-ico" aria-hidden="true">✔✔</span><span class="rb-txt" aria-hidden="true">Přijmout vše</span></button></div><div class="rb-label">Změny</div></div>
+              </div>
+            </div>
+            <p id="lab-projection-note" role="status"></p><div id="lab-refusal" class="lab-refusal" role="alert" hidden><h2 id="lab-refusal-title"></h2><p id="lab-refusal-text"></p><button type="button" class="btn primary" id="lab-refusal-latex">Pokračovat v LaTeX režimu</button></div><div class="lab-page"><div id="lab-blocks"></div><ol id="lab-footnotes" class="lab-footnotes" aria-label="Poznámky pod čarou" hidden></ol>
+          </div>
+        </section>
         <div id="notebook-view" class="notebook-view" hidden></div>
         <div id="file-preview" hidden></div>
         <div id="data-view" hidden></div>
@@ -219,7 +284,7 @@
       </section>
     </main>
     <footer id="statusbar">
-      <span id="source-state" class="sb-item" hidden role="status" title="Uložení změn otevřených editorů; uložení samo neobnoví PDF."></span>
+      <span id="ux-status" class="sb-item">LaTeX</span><span id="source-state" class="sb-item" hidden role="status" title="Uložení změn otevřených editorů; uložení samo neobnoví PDF."></span>
       <span id="sb-branch" class="sb-item" hidden></span>
       <button id="sb-problems" class="sb-item"></button>
       <button id="status" class="status" title="Zobrazit nebo skrýt průběh" hidden>
@@ -426,5 +491,19 @@
 
   <script type="module" src="/src/main.ts"></script>
 <aside id="tul-ai-center" hidden aria-labelledby="tul-ai-title"><div class="tul-ai-head"><h2 id="tul-ai-title">AI centrum</h2><button id="tul-ai-close" class="icon-btn" aria-label="Zavřít AI centrum">×</button></div><p class="tul-independent">Poskytovatele i model vybíráte vy. Bez nastavení se nic neodesílá.</p><div class="tul-ai-modes"><span>Chat</span><span>Editace</span><span>Agent · plán</span></div><section class="tul-ai-card"><h3>Asistent dokumentu</h3><p>Převzatý chat a návrhy úprav: OpenAI, Claude, Gemini, Ollama a kompatibilní služby. Připojení v tomto milníku nebylo testováno.</p><button id="tul-ai-chat" class="btn">Otevřít asistenta</button><br><button id="tul-ai-settings" class="btn">Nastavit poskytovatele a model</button></section><section class="tul-ai-card"><h3>Agentní úkoly · připravujeme</h3><ul><li>Plán a schválené projektové zdroje</li><li>Návrhy změn s porovnáním</li><li>Kompilace a kontrola citací</li><li>Schválení a vrácení změn</li></ul><p>Autonomní agent, jeho oprávnění a projektová paměť zatím nejsou implementovány.</p></section></aside>
+<dialog id="hybrid-dialog" aria-labelledby="hybrid-title">
+  <div class="hybrid-head"><strong id="hybrid-title">Hybrid Lab · ořez obrázku</strong><button class="btn" id="hybrid-close">Zrušit</button></div>
+  <label class="hybrid-choose">Obrázek <select id="hybrid-list"></select></label>
+  <div class="hybrid-stage"><img id="hybrid-png" alt="PNG s barevnými kontrolními okraji"></div>
+  <div class="hybrid-inputs">
+    <label>Zleva <input id="hybrid-x" type="number" min="0"></label><label>Shora <input id="hybrid-y" type="number" min="0"></label>
+    <label>Šířka <input id="hybrid-width" type="number" min="1"></label><label>Výška <input id="hybrid-height" type="number" min="1"></label>
+  </div>
+  <p id="hybrid-message" role="status"></p>
+  <button class="btn btn-primary" id="hybrid-apply">Potvrdit ořez</button>
+</dialog>
 </body>
 </html>
+
+
+

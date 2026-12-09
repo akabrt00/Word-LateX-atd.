@@ -861,6 +861,18 @@ body.resizing #layout > :not(.splitter) { pointer-events: none; }
 #files .dir .chevron { color: var(--faint); transition: transform 150ms ease; }
 #files .dir[aria-expanded="true"] .chevron { transform: rotate(90deg); }
 #files .dir .name { margin-left: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* START-001: the closed group of template files below the author's own folders. */
+#files .dir-group {
+  display: flex; align-items: center; gap: 4px; width: 100%; height: var(--row-h);
+  margin-top: 14px; padding: 0 8px 0 4px; border-top: 1px solid var(--border); border-radius: 0;
+  color: var(--faint); text-align: left; font-size: 12px;
+}
+#files .dir-group:hover { background: var(--hover); color: var(--fg); }
+#files .dir-group svg { flex-shrink: 0; }
+#files .dir-group .chevron { transition: transform 150ms ease; }
+#files .dir-group[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+#files .dir-group .name { margin-left: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#files .in-template { margin-left: 12px; width: calc(100% - 12px); opacity: .8; }
 
 #files .item {
   display: flex;

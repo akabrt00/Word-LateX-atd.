@@ -1,0 +1,23 @@
+/* WORD-REF-001: karta Reference – references in the text, the target list and the menu. */
+/* ProseMirror's own helper between two atoms; the page's image rules must not give it a size. */
+.ProseMirror img.ProseMirror-separator{display:inline!important;width:0!important;height:0!important;margin:0!important;border:0!important}
+.lab-ref{background:#efeaff;color:#3a2d80;border-radius:3px;padding:0 3px;cursor:pointer;white-space:nowrap}
+.lab-ref:hover{outline:1px solid #4b3a9c}
+.lab-ref.missing{background:#fde3e1;color:#b3261e;font-weight:700}
+.lab-flash{outline:3px solid #f0b429;outline-offset:3px;border-radius:3px}
+.wr-list{border:1px solid #ccc;border-radius:6px;margin:8px 0;max-height:260px;overflow-y:auto}
+.wr-item{display:flex;gap:10px;align-items:center;width:100%;padding:7px 10px;border:0;border-bottom:1px solid #eee;background:#fff;color:#222;font:inherit;text-align:left;cursor:pointer}
+.wr-item:last-child{border-bottom:0}
+.wr-item i{font-style:normal;font-size:20px;width:26px;flex:none;text-align:center}
+.wr-item b,.wr-item small{display:block}
+.wr-item small{color:#666;overflow-wrap:anywhere}
+.wr-item:hover{background:#f7f5ff}
+.wr-item[aria-selected=true]{background:#efeaff;box-shadow:inset 3px 0 #4b3a9c}
+.wr-item:focus-visible{outline:2px solid #4b3a9c;outline-offset:-2px}
+.wr-empty{padding:4px 12px}
+.wr-preview{flex:1;text-align:left;min-height:0;padding:8px 12px;font-family:Georgia,"Times New Roman",serif;font-size:15px}
+.wi-buttons .wi-primary:disabled{opacity:.4;cursor:default}
+.wr-menu{padding:4px;min-width:190px}
+.wr-menu button{display:block;width:100%;border:0;border-radius:4px;background:none;color:#222;padding:6px 12px;font:13px "Segoe UI",system-ui,sans-serif;text-align:left;cursor:pointer}
+.wr-menu button:hover:not(:disabled),.wr-menu button:focus{background:#efeaff;outline:none}
+.wr-menu button:disabled{color:#b3261e;cursor:default}

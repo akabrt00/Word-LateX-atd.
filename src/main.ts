@@ -1,4 +1,5 @@
 import "./tul-writer.css";
+import "./start-screen.css";
 /// <reference types="vite/client" />
 import "@fontsource-variable/inter";
 import "@fontsource/playfair-display/700.css";
@@ -30,7 +31,12 @@ import { compareWithVersion, quoteChange, responseLetter } from "./revisions";
 import { addComment, ensurePreamble, nextChange, resolveFile, resolveHere, toggleMarksInPdf } from "./track";
 import { editWithAi } from "./aiedit";
 import { initAiSettings } from "./aisettings";
-import { checkForUpdates, checkForUpdatesLater } from "./updates";
+import { initHybridLab } from "./hybrid-lab";
+import { initHybridModes } from "./hybrid-modes";
+import { initWordChrome } from "./word-chrome";
+import { initWordBackstage } from "./word-backstage";
+import { importDocx } from "./docx-import-ui";
+import { initWordCompile } from "./word-compile";
 import { openSnippetEditor } from "./snippets";
 import { initAppearanceControls, openThemeEditor, renderAppearanceControls, useThemeOfKind } from "./themeeditor";
 import { showOutline } from "./outline";
@@ -48,18 +54,19 @@ import { startTour } from "./tour";
 import { showWhatsNew, whatsNewAfterUpdate } from "./whatsnew";
 import { copyAsLatex, exportNotePdf, isNote, newNote, notePrefs, quickNote, refreshNotes, todaysNote } from "./notes";
 import { activeEditor, closeSide, openToSide, sideOpen } from "./split";
-import { loadProfile } from "./profile";
+import { loadProfile, profile, setProfileName } from "./profile";
 import { renderProblemCount } from "./statusbar";
 import { closeTab, openTabs } from "./tabs";
 import { canRunFile, runFile, shellAlive, showTerminal, stopTerminal, termPanel } from "./terminal";
-import { getRecent, importProject, installLatex, newProject, renderRecent, renderSetup, renderShortcuts, setRecent } from "./welcome";
+import { clearRecent, getRecent, importProject, installLatex, legacyNewProject, newProject, renderRecent, renderSetup, renderShortcuts } from "./welcome";
 
 import { initAiCenter } from "./ai-center";
 import { refreshWorkspaceLabel, showWorkspace } from "./workspace";
 import { editDocumentDetails } from "./document-metadata";
-import { startWelcomeDemo } from "./welcome-demo";
+import { initStartScreen, renderStart } from "./start-screen";
 
 $("btn-semester-details").onclick = () => { void editDocumentDetails(); };
+$("word-details").onclick = () => { void editDocumentDetails(); };
 
 // ---------- log ----------
 function toggleLog() {
@@ -127,7 +134,8 @@ register(
   { id: "file.notePdf", group: "Notes", title: "Export Note as PDF", run: exportNotePdf, enabled: () => isNote(activeEditor()?.dom.dataset.path) },
   { id: "file.open", group: "File", title: "Open Project…", keys: "Mod-o", run: openFolder },
   { id: "file.import", group: "File", title: "Import from Overleaf or Git…", run: importProject },
-  { id: "file.newProject", group: "File", title: "Nový dokument…", run: newProject },
+  { id: "file.importDocx", group: "File", title: "Importovat z Wordu (.docx)…", enabled: hasProject, run: importDocx },
+  { id: "file.newProject", group: "File", title: "Nový dokument…", run: () => newProject() },
   { id: "file.save", group: "File", title: "Uložit", keys: "Mod-s", run: saveFile, enabled: canSave },
   { id: "file.savePdf", group: "File", title: "Uložit PDF…", enabled: canExportPdf, run: downloadPdf },
   {
@@ -247,7 +255,7 @@ register(
   },
 
   { id: "help.shortcuts", group: "Help", title: "Klávesové zkratky", run: commandPalette },
-  { id: "help.updates", group: "Help", title: "Zkontrolovat aktualizace…", run: () => checkForUpdates() },
+
   { id: "help.whatsnew", group: "Help", title: "What's New", run: () => showWhatsNew() },
   { id: "help.tour", group: "Help", title: "Průvodce prací s dokumentem", enabled: hasProject, run: startTour },
   { id: "edit.table", group: "Insert", title: "Table…", enabled: () => !!activeEditor()?.dom.dataset.path?.endsWith(".tex"), run: editTable },
@@ -346,7 +354,7 @@ function recentEntries(): MenuEntry[] {
   return [
     ...recent.map((path) => ({ title: baseName(path), icon: ICONS.folder, run: () => openProject(path) })),
     "-",
-    { title: "Clear Recent", icon: ICONS.close, run: () => setRecent([]) },
+    { title: "Clear Recent", icon: ICONS.close, run: () => { clearRecent(); renderRecent(); } },
   ];
 }
 
@@ -371,7 +379,7 @@ createMenubar($("menubar"), [
     icon: MENU_ICON.file,
     entries: [
       "file.new", "file.newNotebook", "file.newFolder", "file.upload", "-",
-      "file.newProject", "file.open", "file.import", { title: "Open Recent", icon: ICONS.recent, submenu: recentEntries }, "-",
+      "file.newProject", "file.open", "file.import", "file.importDocx", { title: "Open Recent", icon: ICONS.recent, submenu: recentEntries }, "-",
       "file.save", "file.savePdf", "file.rename", "file.trash", "-",
       "file.export", "file.reveal", "-",
       "file.closeTab", "file.close",
@@ -437,7 +445,7 @@ createMenubar($("menubar"), [
     icon: MENU_ICON.notes,
     entries: ["file.newNote", "file.todaysNote", "file.quickNote", "file.notePdf", "-", "file.review", "file.anki"],
   },
-  { title: "Nápověda", icon: MENU_ICON.help, entries: ["help.shortcuts", "help.tour", "-", "help.whatsnew", "help.updates", "help.about"] },
+  { title: "Nápověda", icon: MENU_ICON.help, entries: ["help.shortcuts", "help.tour", "-", "help.whatsnew", "help.about"] },
 ]);
 
 // ---------- wire up ----------
@@ -450,7 +458,7 @@ $("pdf-pane").addEventListener("click", event => {
 $("btn-run").onclick = runNotebook;
 $("btn-settings").onclick = () => toggleSettings();
 $("welcome-open").onclick = openFolder;
-$("welcome-new").onclick = newProject;
+$("welcome-new").onclick = () => newProject();
 $("welcome-workspace").onclick = () => showWorkspace(false);
 $("setting-workspace").onclick = () => showWorkspace(false);
 void refreshWorkspaceLabel();
@@ -515,7 +523,7 @@ try {
 } catch { /* not running inside Tauri */ }
 
 renderProblemCount();
-loadProfile();
+void loadProfile().then(() => renderStart());
 /** PDFs light on dark, or as printed: the pages are drawn again either way. */
 async function toggleDarkPdf() {
   await updateAppearance({ pdfDark: !appearance.pdfDark });
@@ -526,6 +534,12 @@ async function toggleDarkPdf() {
 $("setting-snippets").addEventListener("click", openSnippetEditor);
 $("tab-assistant").onclick = () => showSidebar("assistant");
 $("sb-track").onclick = () => toggleTracking();
+// WORD-REV-002: the "Sledovat změny" switch of Word mode (it prepares the author itself) sets the same project setting.
+document.addEventListener("word-track", (event) => {
+  const on = (event as CustomEvent<boolean>).detail === true;
+  updateSettings({ trackChanges: on });
+  setStatus(on ? "Sledování změn je zapnuté" : "Sledování změn je vypnuté", "ok");
+});
 
 /** Track changes on or off for the project; turning it on readies the paper's preamble. */
 async function toggleTracking() {
@@ -541,11 +555,26 @@ initAiSettings();
 appearanceListeners.push(refreshEditors);
 initAppearanceControls();
 applyAppearance();
-checkForUpdatesLater();
+initHybridLab();
+initHybridModes();
+initWordChrome();
+initWordBackstage();
+initWordCompile();
 renderRecent();
 renderShortcuts();
 renderSetup();
-startWelcomeDemo();
+initStartScreen({ create: template => void newProject(template), more: () => void legacyNewProject(), open: path => void openProject(path), profileName: () => profile.name, setProfileName });
 
 initAiCenter();
-invoke<string | null>("initial_project").then(path => { if (path) return openProject(path); }).catch(e => setStatus(String(e), "err"));
+invoke<string | null>("initial_project").then(async path => {
+  if (!path) return;
+  await openProject(path);
+  if (await invoke<boolean>("lab_start_writing")) {
+    await openFile("chapter.tex");
+    if (!$("layout").classList.contains("no-preview")) $("ux-preview").click();
+    document.querySelector<HTMLButtonElement>('#lab-modes [data-mode="word"]')?.click();
+    $("ux-outline").click();
+  }
+}).catch(e => setStatus(String(e), "err"));
+
+

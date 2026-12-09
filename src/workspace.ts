@@ -4,6 +4,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { authorsFromLines } from "./semester-authors";
 import { faculties, semesterFields } from "./semester-form";
 import { readTemplateDetails, templateFields, templateHeadings } from "./template-form";
+import { prefills, readAbout } from "./start-data";
+import { wordTemplate } from "./word-support";
 
 interface WorkspaceSettings { documentsDir: string; defaultTemplate: string; }
 const starters = [
@@ -13,6 +15,16 @@ const starters = [
   { id: "tul-poster", name: "TUL · Akademický poster", detail: "Akademický plakát A1 na výšku; šablona ve vývoji. V dalším kroku vyplníte název, autory a pracoviště." },
   { id: "blank", name: "Prázdný LaTeX dokument", detail: "Jednoduchý dokument bez univerzitní šablony. Můžete rovnou začít psát." },
 ];
+/** A short overview of the new folder; the full list is in the template's README. */
+const folderContents: Record<string, [string, string][]> = {
+  "tul-thesis": [
+    ["main.tex", "text vaší práce"],
+    ["obrazky", "obrázky a grafy"],
+    ["literatura", "seznam zdrojů"],
+    ["prilohy", "přílohy a PDF zadání ze STAGu"],
+    ["sablona a nastaveni", "loga TUL, písma a údaje práce; připraveno, není třeba upravovat"],
+  ],
+};
 
 
 export async function refreshWorkspaceLabel() {
@@ -36,7 +48,20 @@ function folderNameError(value: string): string {
   return "";
 }
 
-export async function showWorkspace(create: boolean, legacy?: () => Promise<void>) {
+/** WORD-START-003: the details of "O mně" go into the still empty fields of the second step (a select: only into a
+ *  form just made, before anyone changed it). Read here from localStorage, so the wizard needs no profile module. */
+function fillFromAbout(root: ParentNode, template: string) {
+  let name = "";
+  try { const saved = JSON.parse(localStorage.getItem("scribe.profile") ?? "null"); if (typeof saved?.name === "string") name = saved.name; } catch {}
+  for (const [id, value] of prefills(readAbout(localStorage), name, template)) {
+    const control = root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(`#${id}`);
+    if (!control) continue;
+    if (control instanceof HTMLSelectElement) { if ([...control.options].some(o => o.value === value)) control.value = value; }
+    else if (!control.value) control.value = value;
+  }
+}
+
+export async function showWorkspace(create: boolean, legacy?: () => Promise<void>, template?: string) {
   if (activeDialog) { activeDialog.focus(); return; }
   const dialog = document.createElement("dialog");
   activeDialog = dialog;
@@ -48,11 +73,12 @@ export async function showWorkspace(create: boolean, legacy?: () => Promise<void
       <div class="workspace-heading"><div><p class="tul-eyebrow">Pracovní prostor</p><h2 id="workspace-title"></h2></div><button type="button" class="icon-btn workspace-close" aria-label="Zavřít">×</button></div>
       <p class="workspace-intro"></p>
       <div class="workspace-project-step">
-      <label class="workspace-name-label">Název složky dokumentu<input id="workspace-name" name="name" type="text" placeholder="Například Semestrální práce – modelování" maxlength="100" required autocomplete="off" aria-describedby="workspace-name-hint" /><small id="workspace-name-hint"></small></label>
-      <div class="workspace-folder"><span>Složka pro nové dokumenty</span><div><output id="workspace-directory"></output><button type="button" class="btn" id="workspace-choose">Změnit…</button></div><small>Každý dokument vznikne ve vlastní podsložce. Toto nastavení platí pro celý počítač.</small></div>
       <label><span id="workspace-template-label"></span><select id="workspace-template"></select></label>
       <p id="workspace-template-detail" class="workspace-detail"></p>
-      <p id="workspace-destination" class="workspace-destination"></p>
+      <p id="workspace-template-word" class="workspace-detail workspace-word"></p>
+      <label class="workspace-name-label">Název složky dokumentu<input id="workspace-name" name="name" type="text" placeholder="Například Bakalářská práce – modelování" maxlength="100" required autocomplete="off" aria-describedby="workspace-name-hint" /><small id="workspace-name-hint"></small></label>
+      <div class="workspace-folder workspace-where"><span id="workspace-where-label">Kam se uloží</span><div><output id="workspace-destination" class="workspace-destination" aria-labelledby="workspace-where-label"></output><button type="button" class="btn" id="workspace-choose">Změnit umístění…</button></div><small id="workspace-where-hint"></small><output id="workspace-directory" hidden></output></div>
+      <div id="workspace-contents" class="workspace-contents" hidden><span>Co bude ve složce</span><ul></ul></div>
       <div class="workspace-links"><button type="button" class="workspace-link" id="workspace-source">Prohlédnout TUL šablony ↗</button><button type="button" class="workspace-link" id="workspace-legacy">Další šablony…</button></div>
       </div>
       <fieldset id="semester-details" class="semester-fields" hidden disabled>
@@ -77,6 +103,7 @@ ${semesterFields}
   const today = new Date();
   field<HTMLInputElement>("#semester-year").value = String(today.getFullYear());
   field<HTMLInputElement>("#semester-date").value = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  if (create) fillFromAbout(metadata, "tul-semester");
   let settings: WorkspaceSettings;
   let busy = false;
   let detailsStep = false;
@@ -104,6 +131,7 @@ ${semesterFields}
       if (year) year.value = String(today.getFullYear());
       const date = formFields.querySelector<HTMLInputElement>("#presentation-date");
       if (date) date.value = todayIso;
+      if (create) fillFromAbout(formFields, kind);
       otherForms.set(kind, formFields);
     }
     otherForm = otherForms.get(kind)!;
@@ -127,10 +155,26 @@ ${semesterFields}
     field("#workspace-template-label").textContent = create ? "Šablona dokumentu" : "Výchozí šablona";
     field("#workspace-directory").textContent = settings.documentsDir;
     field("#workspace-template-detail").textContent = starters.find(s => s.id === select.value)?.detail ?? "";
+    // WORD-HINT-001: whether the new work can be written in Word mode, said before it is made.
+    field("#workspace-template-word").textContent = wordTemplate(select.value) ? "Lze psát v režimu Word i LaTeX." : "Píše se v LaTeX režimu. Word režim zatím umí jen Závěrečnou práci TUL.";
+    field("#workspace-template-word").classList.toggle("yes", wordTemplate(select.value));
     const destination = `${settings.documentsDir.replace(/[\\/]+$/, "")}${settings.documentsDir.includes("\\") ? "\\" : "/"}${folderName || "název dokumentu"}`;
-    field("#workspace-destination").textContent = create ? `Vznikne: ${destination}` : "";
+    field("#workspace-destination").textContent = create ? destination : settings.documentsDir;
+    field("#workspace-where-label").textContent = create ? "Kam se uloží" : "Složka pro nové dokumenty";
+    field("#workspace-where-hint").textContent = create
+      ? `Vznikne nová složka „${folderName || "název dokumentu"}“ ve složce ${settings.documentsDir}. Zvolené umístění si aplikace zapamatuje pro další dokumenty.`
+      : "Každý dokument vznikne ve vlastní podsložce. Toto nastavení platí pro celý počítač.";
+    const contents = folderContents[select.value];
+    field("#workspace-contents").hidden = !create || !contents;
+    field("#workspace-contents ul").replaceChildren(...(contents ?? []).map(([what, why]) => {
+      const item = document.createElement("li");
+      const strong = document.createElement("strong"); strong.textContent = what;
+      item.append(strong, ` – ${why}`);
+      return item;
+    }));
     field("#workspace-summary").hidden = !detailsStep;
-    field("#workspace-summary").textContent = `${starters.find(s => s.id === select.value)?.name} · Složka: ${destination}`;
+    field("#workspace-summary").textContent = `${starters.find(s => s.id === select.value)?.name} · Složka: ${destination}`
+      + (select.value === "tul-thesis" ? " · PDF zadání ze STAGu vložíte po vytvoření tlačítkem Údaje práce." : "");
     field(".workspace-project-step").hidden = detailsStep;
     metadata.hidden = !detailsStep || !semester;
     metadata.disabled = !detailsStep || !semester;
@@ -170,7 +214,9 @@ ${semesterFields}
       await openProject(createdPath!, { requireMain: true });
       busy = false;
       dialog.close();
-      document.querySelector<HTMLElement>("#editor .cm-content[contenteditable=true]")?.focus();
+      // A new thesis opens straight in Word mode (when the host allows it); other templates stay in LaTeX mode.
+      if (wordTemplate(select.value)) document.dispatchEvent(new CustomEvent("lab-open-word", { detail: createdPath }));
+      else document.querySelector<HTMLElement>("#editor .cm-content[contenteditable=true]")?.focus();
     } catch (openError) {
       busy = false;
       error.textContent = `Dokument je vytvořený ve složce ${createdPath}. Otevření se nepodařilo: ${String(openError)} Můžete jej zkusit otevřít znovu; nový dokument se už nevytváří.`;
@@ -233,7 +279,8 @@ ${semesterFields}
   };
   try {
     settings = await invoke<WorkspaceSettings>("read_workspace_settings");
-    select.value = settings.defaultTemplate;
+    // A template card of the start screen chooses its template; otherwise the default one.
+    select.value = create && typeof template === "string" && starters.some(s => s.id === template) ? template : settings.defaultTemplate;
     if (!select.value) select.value = starters[0].id;
     update();
     document.body.append(dialog);

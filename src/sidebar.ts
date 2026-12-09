@@ -399,6 +399,32 @@ export function dirRow(dir: string): HTMLElement {
   return d;
 }
 
+/** Folders and root files of the bundled TUL thesis template that the author does not edit. */
+const TEMPLATE_DIRS = ["sablona", "nastaveni", "nastroje", "dokumentace"];
+const TEMPLATE_FILES = new Set(["README.md", "START.md", "KONTROLA.md", "FAKULTA.txt", "tul.sty", "tulthesis.cls"]);
+let templateGroupOpen = false;
+
+export function templateLayout(dirs: string[]) { return dirs.includes("sablona") && dirs.includes("nastaveni"); }
+
+export function isTemplatePart(rel: string) {
+  return TEMPLATE_DIRS.some((d) => rel === d || rel.startsWith(`${d}/`)) || (!rel.includes("/") && TEMPLATE_FILES.has(rel));
+}
+
+function templateGroupRow(): HTMLElement {
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = "dir-group";
+  row.setAttribute("aria-expanded", String(templateGroupOpen));
+  row.title = "Loga TUL, písma, třída šablony, údaje práce a návody. Údaje práce upravíte tlačítkem Údaje práce; ostatní není třeba měnit.";
+  row.innerHTML = ICON_CHEVRON + ICON_FOLDER;
+  const label = document.createElement("span");
+  label.className = "name";
+  label.textContent = "Šablona a nastavení (neupravovat)";
+  row.appendChild(label);
+  row.onclick = () => { templateGroupOpen = !templateGroupOpen; void refreshFiles(); };
+  return row;
+}
+
 export async function refreshFiles() {
   const box = $("files");
   const [allFiles, dirList, gitMap] = await Promise.all([listFiles(), listDirs(), getGitStatus()]);
@@ -427,13 +453,37 @@ export async function refreshFiles() {
   }
 
   const frag = document.createDocumentFragment();
-  for (const f of byDir.get("") ?? []) frag.appendChild(fileRow(f, "", gitMap));
-  for (const dir of dirs) {
-    frag.appendChild(dirRow(dir));
+  // START-001: in the TUL thesis layout the files of the template go under one closed group,
+  // so the folders the author works in come first. Nothing moves on disk.
+  const technical = templateLayout(dirs) ? isTemplatePart : () => false;
+  const addDir = (dir: string, template: boolean) => {
+    const row = dirRow(dir);
+    if (template) row.classList.add("in-template");
+    frag.appendChild(row);
     for (const f of byDir.get(dir) ?? []) {
       // The open file stays visible even inside a collapsed folder.
       if (collapsedDirs.has(dir) && f !== current) continue;
-      frag.appendChild(fileRow(f, dir, gitMap));
+      const file = fileRow(f, dir, gitMap);
+      if (template) file.classList.add("in-template");
+      frag.appendChild(file);
+    }
+  };
+  for (const f of byDir.get("") ?? []) if (!technical(f)) frag.appendChild(fileRow(f, "", gitMap));
+  for (const dir of dirs) if (!technical(dir)) addDir(dir, false);
+  const templateFiles = (byDir.get("") ?? []).filter(technical);
+  const templateDirs = dirs.filter(technical);
+  if (templateFiles.length || templateDirs.length) {
+    frag.appendChild(templateGroupRow());
+    for (const f of templateFiles) {
+      if (!templateGroupOpen && f !== current) continue;
+      const file = fileRow(f, "", gitMap);
+      file.classList.add("in-template");
+      frag.appendChild(file);
+    }
+    for (const dir of templateDirs) {
+      if (templateGroupOpen) { addDir(dir, true); continue; }
+      // A closed group still shows the open file, like a closed folder does.
+      for (const f of byDir.get(dir) ?? []) if (f === current) { const file = fileRow(f, dir, gitMap); file.classList.add("in-template"); frag.appendChild(file); }
     }
   }
   box.replaceChildren(frag);

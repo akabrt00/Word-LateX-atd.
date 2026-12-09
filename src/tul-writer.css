@@ -49,6 +49,11 @@
 .workspace-detail { margin: 10px 0; min-height: 42px; font-size: 13px; }
 .workspace-destination { padding: 12px; border: 1px solid var(--border); border-radius: 6px; overflow-wrap: anywhere; font-size: 12px; color: var(--fg-dim); }
 .workspace-destination:empty { display: none; }
+.workspace-where { padding: 14px 16px; border: 1px solid var(--border-hi); border-radius: 8px; background: var(--bg); }
+.workspace-where .workspace-destination { display: block; padding: 0; border: 0; font-size: 14px; color: var(--fg); font-weight: 600; }
+.workspace-contents { margin: 0 0 8px; font-size: 13px; color: var(--fg-dim); }
+.workspace-contents > span { font-weight: 600; color: var(--fg); }
+.workspace-contents ul { margin: 6px 0 0; padding-left: 20px; line-height: 1.7; }
 .workspace-error { color: var(--red, #df6973); line-height: 1.5; overflow-wrap: anywhere; }
 .workspace-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 18px; }
 .workspace-link { color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; font: inherit; font-size: 12px; }
@@ -61,3 +66,7 @@
 .semester-extra summary { cursor: pointer; color: var(--fg-dim); font-size: 13px; }
 .semester-extra[open] summary { margin-bottom: 4px; }
 @media (max-width: 560px) { .semester-grid { grid-template-columns: 1fr; gap: 0; } }
+.thesis-front { margin: 24px 0 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+.thesis-front legend { padding: 0 6px; font-weight: 600; }
+.thesis-front .workspace-detail { min-height: 0; margin: 4px 0 12px; overflow-wrap: anywhere; }
+.thesis-front-actions { display: flex; flex-wrap: wrap; gap: 10px; }

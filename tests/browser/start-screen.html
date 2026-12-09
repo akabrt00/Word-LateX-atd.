@@ -1,0 +1,117 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/src/style.css"><link rel="stylesheet" href="/src/tul-writer.css"><link rel="stylesheet" href="/src/start-screen.css">
+<title>Start screen regression (WORD-START-003)</title>
+<style>[hidden] { display: none !important; }</style>
+<pre id="workspace-test-result">pending</pre>
+<script type="module">
+// The real #welcome markup of index.html, so the test sees what the app shows.
+const page = new DOMParser().parseFromString(await (await fetch("/index.html")).text(), "text/html");
+document.body.append(document.adoptNode(page.getElementById("welcome")));
+const { initStartScreen, renderStartList, START_CARDS } = await import("/src/start-screen.ts");
+const { showWorkspace } = await import("/src/workspace.ts");
+const { RECENT_KEY, OLD_RECENT_KEY, ABOUT_KEY } = await import("/src/start-data.ts");
+
+let checks = 0;
+const check = (condition, message) => { if (!condition) throw Error(message); checks++; };
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+const cancelWizard = async () => { document.querySelector("dialog.workspace-wizard .workspace-cancel").click(); for (let i = 0; i < 100 && document.querySelector("dialog.workspace-wizard"); i++) await new Promise(r => setTimeout(r, 10)); };
+const $ = id => document.getElementById(id);
+const visible = id => !$(id).hidden && $(id).getClientRects().length > 0;
+const created = [], opened = [];
+let profileName = "";
+const actions = { create: t => created.push(t), more: () => created.push("more"), open: p => opened.push(p),
+  profileName: () => profileName, setProfileName: n => { profileName = n; localStorage.setItem("scribe.profile", JSON.stringify({ name: n, email: "", affiliation: "" })); } };
+window.__TAURI_INTERNALS__ = { invoke: async command => {
+  if (command === "read_workspace_settings") return { documentsDir: "C:\\Start-test", defaultTemplate: "tul-semester" };
+  throw Error(`Unexpected IPC: ${command}`);
+} };
+
+try {
+  localStorage.clear();
+  localStorage.setItem(OLD_RECENT_KEY, JSON.stringify(["C:\\Dokumenty\\Bakalářská práce", "D:\\Škola\\Seminárka"]));
+  initStartScreen(actions);
+  check(visible("welcome-intro") && !visible("start"), "First start: the welcome with the demo, not yet the start screen");
+  check($("welcome-start").textContent.includes("Začít"), "The welcome has a Začít button");
+  $("welcome-start").click(); await tick();
+  check(visible("start") && !visible("welcome-intro"), "Začít leads to the start screen");
+  check(localStorage.getItem("tulwriter.introSeen") === "1", "The welcome is remembered as seen");
+
+  const cards = [...document.querySelectorAll("#start-cards .start-card")];
+  check(cards.length === START_CARDS.length && cards.length === 5, "Five template cards");
+  check(cards.every(c => c.querySelector(".sp-page")), "Every card has a small first page");
+  const thesis = cards.find(c => c.dataset.template === "tul-thesis");
+  check(thesis === cards[0] && thesis.querySelector(".start-badge").textContent === "Word i LaTeX", "The thesis comes first and says it opens in Word mode");
+  check(cards.filter(c => c.querySelector(".start-badge.word")).length === 1, "Only the thesis has the Word badge");
+  thesis.click();
+  check(created.at(-1) === "tul-thesis", "A card opens the wizard with its template");
+  $("start-more").click();
+  check(created.at(-1) === "more", "Další šablony keeps the older palette");
+
+  let rows = () => [...document.querySelectorAll("#start-recent-list li")];
+  check(rows().length === 2 && rows()[0].querySelector(".start-row-name").textContent === "Bakalářská práce", "The older list of recent works is taken over");
+  check(rows()[0].querySelector(".start-row-folder").textContent === "C:\\Dokumenty", "A row shows the folder it is in");
+  rows()[1].querySelector(".start-row").click();
+  check(opened.at(-1) === "D:\\Škola\\Seminárka", "A row opens its work");
+  rows()[1].querySelector(".start-star").click();
+  check(JSON.parse(localStorage.getItem(RECENT_KEY)).find(e => e.path === "D:\\Škola\\Seminárka").pinned, "The star is saved");
+  $("start-tab-starred").click();
+  check(rows().length === 1 && $("start-tab-starred").getAttribute("aria-pressed") === "true", "Oblíbené shows only starred works");
+  $("start-tab-recent").click();
+  $("start-search").value = "bakalarska"; $("start-search").dispatchEvent(new Event("input"));
+  check(rows().length === 1, "Search ignores accents");
+  $("start-search").value = "nic takoveho"; $("start-search").dispatchEvent(new Event("input"));
+  check(rows().length === 0 && visible("start-recent-empty"), "An empty search says so");
+  $("start-search").value = ""; $("start-search").dispatchEvent(new Event("input"));
+  rows()[0].querySelector(".start-remove").click();
+  check(rows().length === 1 && rows()[0].querySelector(".start-row-name").textContent === "Seminárka", "× removes a work from the list only");
+  const now = new Date(2026, 11, 7, 12, 0).getTime();
+  localStorage.setItem(RECENT_KEY, JSON.stringify([{ path: "C:\\x\\Dnes", opened: now - 3600000, pinned: false }]));
+  renderStartList(now);
+  check(rows()[0].querySelector(".start-row-when").textContent === "dnes 11:00", "A row shows when the work was opened");
+
+  check(visible("start-about-hint"), "Without O mně the start screen offers to fill it in");
+  $("start-about").click(); await tick();
+  const dialog = document.querySelector("dialog.start-about[open]");
+  check(dialog, "O mně opens a dialog");
+  dialog.querySelector("#about-name").value = "Anna Bartlová";
+  dialog.querySelector("#about-faculty").value = "FT";
+  dialog.querySelector("#about-type").value = "DP";
+  dialog.querySelector("#about-declaration").value = "female";
+  dialog.querySelector("#about-programme").value = "  Textilní   inženýrství ";
+  dialog.querySelector("form").requestSubmit();
+  for (let i = 0; i < 100 && document.querySelector("dialog.start-about"); i++) await new Promise(r => setTimeout(r, 10));
+  check(!document.querySelector("dialog.start-about"), "Uložit closes the dialog");
+  const about = JSON.parse(localStorage.getItem(ABOUT_KEY));
+  check(about.faculty === "FT" && about.workType === "DP" && about.programme === "Textilní inženýrství", "O mně is saved with spaces tidied");
+  check(profileName === "Anna Bartlová" && $("start-greeting").textContent === "Dobrý den, Anna", "The name goes to the profile and the greeting");
+  check(!visible("start-about-hint"), "The hint goes once O mně is filled in");
+
+  await showWorkspace(true, undefined, "tul-thesis");
+  check($("workspace-template").value === "tul-thesis", "The wizard opens with the template of the card");
+  $("workspace-name").value = "Diplomka"; $("workspace-name").dispatchEvent(new Event("input"));
+  document.querySelector("dialog.workspace-wizard form").requestSubmit(); await tick();
+  check($("thesis-author").value === "Anna Bartlová" && $("template-faculty").value === "FT" && $("thesis-type").value === "DP", "Step 2 is filled in from O mně");
+  check($("thesis-declaration").value === "female" && $("thesis-programme").value === "Textilní inženýrství" && $("thesis-supervisor").value === "", "Only the filled details are used");
+  check($("template-title").value === "Diplomka", "The title still comes from the folder name");
+  await cancelWizard();
+  await showWorkspace(true, undefined, "not-a-template");
+  check($("workspace-template").value === "tul-semester", "An unknown template falls back to the default one");
+  await cancelWizard();
+  await showWorkspace(true);
+  check($("semester-authors").value === "Anna Bartlová" && $("semester-faculty").value === "FT", "The semester form is filled in as well");
+  await cancelWizard();
+
+  initStartScreen(actions);
+  check(visible("start") && !visible("welcome-intro"), "Next start: straight to the start screen");
+  $("start-demo").click(); await tick();
+  check(visible("welcome-intro"), "Ukázka shows the welcome again");
+  $("welcome-intro-always").checked = true; $("welcome-start").click(); await tick();
+  initStartScreen(actions);
+  check(visible("welcome-intro"), "With the box ticked the welcome comes at every start");
+
+  document.getElementById("workspace-test-result").textContent = JSON.stringify({ ok: true, checks });
+} catch (error) {
+  document.getElementById("workspace-test-result").textContent = JSON.stringify({ ok: false, checks, error: String(error.stack || error) });
+}
+</script>

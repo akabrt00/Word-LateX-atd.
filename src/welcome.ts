@@ -9,64 +9,45 @@ import { profile } from "./profile";
 import { openProject } from "./project";
 import { TEMPLATES } from "./templates";
 import { refreshWorkspaceLabel, showWorkspace } from "./workspace";
-import { startWelcomeDemo, stopWelcomeDemo } from "./welcome-demo";
+import { stopWelcomeDemo } from "./welcome-demo";
+import { readRecent, recentFromPaths, touchRecent, writeRecent } from "./start-data";
+import { renderStartList, showIntro } from "./start-screen";
 
 export function showWelcome(show: boolean) {
   welcomeEl.classList.toggle("hidden", !show);
   appEl.classList.toggle("hidden", show);
-  if (show) startWelcomeDemo();
+  // WORD-START-003: back from a work, the start screen (the welcome with the demo only at the start of the app).
+  if (show) showIntro(false);
   else stopWelcomeDemo();
   if (show) void refreshWorkspaceLabel();
 }
 
-// ---------- recent projects ----------
-export const RECENT_KEY = "scribe.recent";
-
+// ---------- recent projects (WORD-START-003: with the time opened and a star, shown by start-screen.ts) ----------
 export function getRecent(): string[] {
-  try {
-    const list = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
-    return Array.isArray(list) ? list.filter((p) => typeof p === "string") : [];
-  } catch { return []; }
+  return readRecent(localStorage).map(e => e.path);
 }
 
 export function setRecent(list: string[]) {
-  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 5))); } catch {}
+  writeRecent(localStorage, recentFromPaths(readRecent(localStorage), list));
+}
+
+/** The work just opened goes first, with the time it was opened. */
+export function touchRecentPath(path: string) {
+  writeRecent(localStorage, touchRecent(readRecent(localStorage), path, Date.now()));
+}
+
+/** A work that cannot be opened leaves the list, unless it is starred (a USB disk may be back tomorrow). */
+export function forgetRecentPath(path: string) {
+  writeRecent(localStorage, readRecent(localStorage).filter(e => e.path !== path || e.pinned));
+}
+
+/** "Clear Recent" keeps the starred works. */
+export function clearRecent() {
+  writeRecent(localStorage, readRecent(localStorage).filter(e => e.pinned));
 }
 
 export function renderRecent() {
-  const recent = getRecent();
-  $("recent").hidden = recent.length === 0;
-  const list = $("recent-list");
-  list.replaceChildren();
-  for (const path of recent) {
-    const name = baseName(path);
-    const openBtn = document.createElement("button");
-    openBtn.className = "recent-open";
-    openBtn.title = path;
-    openBtn.innerHTML = ICONS.folder;
-    const nameEl = document.createElement("span");
-    nameEl.className = "recent-name";
-    nameEl.textContent = name;
-    const pathEl = document.createElement("span");
-    pathEl.className = "recent-path";
-    pathEl.textContent = path.slice(0, path.length - name.length).replace(/[\\/]+$/, "");
-    openBtn.append(nameEl, pathEl);
-    openBtn.onclick = () => openProject(path);
-
-    const remove = document.createElement("button");
-    remove.className = "icon-btn";
-    remove.innerHTML = ICONS.close;
-    remove.title = "Remove from this list";
-    remove.setAttribute("aria-label", `Remove ${name} from recent projects`);
-    remove.onclick = () => {
-      setRecent(getRecent().filter((p) => p !== path));
-      renderRecent();
-    };
-
-    const li = document.createElement("li");
-    li.append(openBtn, remove);
-    list.appendChild(li);
-  }
+  renderStartList();
 }
 
 // ---------- welcome: setup check, shortcuts, new project ----------
@@ -238,11 +219,11 @@ function signed(content: string): string {
 
 // Pick (or create) a folder. A folder that already has a paper just opens; an empty one is
 // started from a template.
-export async function newProject() {
-  await showWorkspace(true, legacyNewProject);
+export async function newProject(template?: string) {
+  await showWorkspace(true, legacyNewProject, template);
 }
 
-async function legacyNewProject() {
+export async function legacyNewProject() {
   const picked = await open({ directory: true, multiple: false, title: "Choose or create a folder for the project" });
   if (typeof picked !== "string") return;
   const fail = (e: unknown) => {

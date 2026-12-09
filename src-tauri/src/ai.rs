@@ -12,7 +12,7 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 
 /// The keychain service the keys are stored under, one entry per provider kind.
-const SERVICE: &str = "cz.tulwriter.desktop.ai";
+const SERVICE: &str = "cz.tulwriter.hybridlab.ai";
 
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -409,3 +409,4 @@ mod tests {
         assert_eq!(result.unwrap().as_deref(), Some("refusal"));
     }
 }
+

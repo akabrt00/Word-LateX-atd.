@@ -56,3 +56,7 @@ export const getRecent = () => [];
 export const renderRecent = () => {};
 export const setRecent = () => {};
 export const showWelcome = (visible: boolean) => { $("welcome").classList.toggle("hidden", !visible); $("app").classList.toggle("hidden", visible); };
+// WORD-START-001/003 added these imports to project.ts; the test only needs them to exist.
+export const touchRecentPath = () => {};
+export const forgetRecentPath = () => {};
+export const revealStart = () => {};

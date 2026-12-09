@@ -65,7 +65,7 @@ pub(crate) fn read_workspace_settings(app: tauri::AppHandle) -> Result<Workspace
             Ok(settings)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(WorkspaceSettings {
-            documents_dir: app.path().document_dir().map_err(|e| e.to_string())?.join("TUL Writer").to_string_lossy().into_owned(),
+            documents_dir: app.path().document_dir().map_err(|e| e.to_string())?.join("TUL Writer Hybrid Lab").to_string_lossy().into_owned(),
             default_template: "tul-semester".into(),
         }),
         Err(e) => Err(e.to_string()),
@@ -179,8 +179,10 @@ fn create_starter_with_metadata(parent: &Path, name: &str, template_id: &str, de
 pub(crate) async fn create_template_project(app: tauri::AppHandle, name: String, template_id: String, semester_details: Option<crate::semester::SemesterDetails>, template_details: Option<crate::template_details::TemplateDetails>) -> Result<String, String> {
     if template_id == "tul-semester" && semester_details.is_none() { return Err("Vyplňte údaje semestrální práce v průvodci.".into()); }
     if ["tul-thesis", "tul-presentation", "tul-poster"].contains(&template_id.as_str()) && template_details.is_none() { return Err("Vyplňte údaje dokumentu ve druhém kroku průvodce.".into()); }
-    let settings = read_workspace_settings(app)?;
+    let settings = read_workspace_settings(app.clone())?;
     tauri::async_runtime::spawn_blocking(move || create_starter_with_metadata(Path::new(&settings.documents_dir), &name, &template_id, semester_details.as_ref(), template_details.as_ref()).map(|p| {
+        // A project this app has just made may be opened in Word mode, like a copy unpacked from a ZIP.
+        tauri::Manager::state::<crate::hybrid_lab::LabRoot>(&app).remember(&p);
         let text = p.to_string_lossy();
         // Keep Windows' canonical long-path prefix out of recent-project labels.
         if cfg!(windows) {
@@ -360,3 +362,4 @@ mod tests {
     #[ignore = "Requires installed TeX engines and template packages"]
     fn template_pdf_poster() { verify_pdf("tul-poster"); }
 }
+

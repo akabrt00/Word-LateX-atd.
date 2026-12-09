@@ -367,6 +367,7 @@ export function createEditorState(doc: string, path: string, hooks: EditorHooks 
           hooks.onChange();
           outlineChanged();
         }
+        if (u.docChanged || u.selectionSet) document.dispatchEvent(new Event("hybrid-buffer"));
         reportCursor(u.view);
         if (u.docChanged || u.selectionSet) tikzChanged(u.view, u.docChanged);
         if (u.docChanged) focusChanged();
@@ -377,3 +378,4 @@ export function createEditorState(doc: string, path: string, hooks: EditorHooks 
 
 // One view for the whole app; switching files swaps its state (see tabs.ts).
 export const view = new EditorView({ parent: $("editor"), state: createEditorState("", "") });
+

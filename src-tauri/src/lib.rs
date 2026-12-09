@@ -13,8 +13,17 @@ mod semester_edit;
 mod template_details;
 mod document_metadata;
 mod presentation_edit;
+mod thesis_edit;
 mod pdf_export;
 mod tectonic_gate;
+mod tul_build;
+mod hybrid_lab;
+mod docx_import;
+mod bundled_tex;
+#[tauri::command]
+fn lab_start_writing() -> bool {
+    std::env::args().any(|arg| arg == "--word-demo")
+}
 #[tauri::command]
 fn initial_project() -> Option<String> {
     let mut args = std::env::args();
@@ -453,6 +462,11 @@ fn has(bin: &str) -> bool {
     tool_command(bin).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }
 
+/// The LaTeX that came with the program is used before anything else on the computer.
+fn has_tectonic() -> bool {
+    !bundled_tex::active() && has("tectonic")
+}
+
 /// Compile with Tectonic if installed (self-contained, fetches packages on
 /// demand), otherwise fall back to latexmk + a system TeX distribution.
 fn compile_blocking(root: &str, main: &str) -> Result<CompileResult, String> {
@@ -464,26 +478,108 @@ fn compile_blocking(root: &str, main: &str) -> Result<CompileResult, String> {
     run_tex(&root_dir, main, BUILD_DIR, true)
 }
 
+/// The index of a document (`\makeindex`, `\printindex`). TeX writes the raw entries to .idx; makeindex sorts them into .ind,
+/// which the next pass reads. A document without an index has no .idx and costs nothing.
+struct Index {
+    stem: String,
+    dir: PathBuf,
+    /// What makeindex has already sorted.
+    sorted: Option<Vec<u8>>,
+    off: bool,
+    failed: bool,
+}
+
+impl Index {
+    fn new(dir: PathBuf, stem: String, started: SystemTime) -> Self {
+        let mut index = Self { stem, dir, sorted: None, off: false, failed: false };
+        // An .idx left from an earlier version of the document, which no longer has an index.
+        let fresh = std::fs::metadata(index.file("idx")).and_then(|m| m.modified()).is_ok_and(|t| t + std::time::Duration::from_secs(2) >= started);
+        index.off = !fresh;
+        index
+    }
+    fn file(&self, ext: &str) -> PathBuf {
+        self.dir.join(format!("{}.{ext}", self.stem))
+    }
+    /// Sorts the entries if they changed. True when the next pass has a new index to read.
+    fn sort(&mut self, root_dir: &Path, outdir: &str, log: &mut String) -> bool {
+        if self.off { return false; }
+        let Ok(entries) = std::fs::read(self.file("idx")) else { return false };
+        if self.sorted.as_ref() == Some(&entries) { return false; }
+        let empty = entries.is_empty();
+        self.sorted = Some(entries);
+        if empty {
+            // makeindex writes nothing for an empty index; the old one must not stay in the PDF.
+            return std::fs::remove_file(self.file("ind")).is_ok();
+        }
+        log.push_str("\n--- makeindex ---\n");
+        let result = tool_command("makeindex").arg(format!("{outdir}/{}.idx", self.stem)).current_dir(root_dir)
+            .stdin(std::process::Stdio::null()).output();
+        match result {
+            Ok(out) => {
+                log.push_str(&String::from_utf8_lossy(&out.stdout));
+                log.push_str(&String::from_utf8_lossy(&out.stderr));
+                if out.status.success() { return true; }
+            }
+            Err(e) => log.push_str(&format!("makeindex: {e}\n")),
+        }
+        // The rest of the document is fine, so the PDF is still made and run_tex warns about the index.
+        self.off = true;
+        self.failed = true;
+        false
+    }
+    /// Files whose change means that the page numbers have not settled yet.
+    fn pages(&self) -> Vec<Option<Vec<u8>>> {
+        ["idx", "toc", "aux"].iter().map(|ext| std::fs::read(self.file(ext)).ok()).collect()
+    }
+}
+
+/// A chapter read by the include command writes its aux file below the build folder; TeX does not make folders itself.
+fn mirror_tex_dirs(root_dir: &Path, outdir: &str) {
+    let walk = WalkDir::new(root_dir).max_depth(8).into_iter().filter_entry(|e| {
+        let name = e.file_name().to_string_lossy();
+        e.depth() == 0 || !(name.starts_with('.') || SKIP_DIRS.contains(&name.as_ref()))
+    });
+    for entry in walk.flatten().filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("tex"))) {
+        if let Some(dir) = entry.path().parent().and_then(|d| d.strip_prefix(root_dir).ok()).filter(|d| !d.as_os_str().is_empty()) {
+            // A folder that cannot be made shows as an error of TeX.
+            let _ = std::fs::create_dir_all(root_dir.join(outdir).join(dir));
+        }
+    }
+}
+
 /// Runs TeX on `input` (relative to the project) from the project folder, writing into `outdir`.
 fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<CompileResult, String> {
     std::fs::create_dir_all(root_dir.join(outdir)).map_err(|e| e.to_string())?;
-    let configured = workspace::project_build(root_dir)?;
+    if outdir == BUILD_DIR { mirror_tex_dirs(root_dir, outdir); }
+    let mut configured = workspace::project_build(root_dir)?;
+    if configured.is_none() {
+        // An imported project has no settings. A thesis needs the engine of its template; other documents only where the
+        // fallback below would be pdfLaTeX, which cannot compile them.
+        configured = tul_build::detect(root_dir, input).filter(|b| has(&b.engine) && (tul_build::is_thesis(root_dir, input) || !has_tectonic()));
+    }
 
     let (engine, mut cmd) = if let Some(build) = &configured {
-        if !has(&build.engine) { return Err(format!("Šablona potřebuje {}. Nainstalujte tento překladač v MiKTeXu nebo TeX Live.", build.engine)); }
+        if !has(&build.engine) { return Err(bundled_tex::problem().unwrap_or_else(|| format!("Šablona potřebuje {}. Nainstalujte tento překladač v MiKTeXu nebo TeX Live.", build.engine))); }
         let mut c = tool_command(&build.engine);
+        if build.engine == "xelatex" && hybrid_lab::is_fixture(root_dir)
+            && tool_command("xelatex").arg("--version").output().is_ok_and(|o|
+                String::from_utf8_lossy(&o.stdout).contains("MiKTeX")) {
+            c.arg("--disable-installer");
+        }
         c.args(["-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", &format!("-output-directory={outdir}")]);
         if synctex { c.arg("-synctex=1"); }
-        c.arg(input);
+        let (line, job) = tul_build::command_line(root_dir, input);
+        if let Some(job) = job { c.arg(format!("-jobname={job}")); }
+        c.arg(line);
         (build.engine.as_str(), c)
-    } else if has("tectonic") {
+    } else if has_tectonic() {
         let mut c = tool_command("tectonic");
         c.args(["-X", "compile", input, "--outdir", outdir, "--keep-logs"]);
         if synctex {
             c.arg("--synctex");
         }
         ("tectonic", c)
-    } else if has("latexmk") {
+    } else if !bundled_tex::active() && has("latexmk") {
         let mut c = tool_command("latexmk");
         c.args(["-norc", "-no-shell-escape", "-pdf", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", &format!("-outdir={outdir}")]);
         if synctex {
@@ -499,10 +595,12 @@ fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<
         c.arg(input);
         ("pdflatex", c)
     } else {
+        if let Some(problem) = bundled_tex::problem() { return Err(problem); }
         return Err("No TeX engine found. Install Tectonic, latexmk with Perl, or MiKTeX pdflatex.".into());
     };
 
     cmd.current_dir(root_dir);
+    let started = SystemTime::now();
     let out = if engine == "tectonic" {
         tectonic_gate::output(&mut cmd, &tools_dir())?
     } else {
@@ -517,6 +615,7 @@ fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<
             if !has(tool) { return Err(format!("Šablona potřebuje {tool} pro zpracování literatury. Nainstalujte jej v MiKTeXu nebo TeX Live.")); }
             let stem = Path::new(input).file_stem().ok_or("Chybí název hlavního souboru")?.to_string_lossy();
             let mut bib = tool_command(tool);
+            if let Some(temp) = bundled_tex::temp() { bib.env("TEMP", temp).env("TMP", temp); }
             if tool == "biber" { bib.arg(format!("--input-directory={outdir}")).arg(format!("--output-directory={outdir}")).arg(stem.as_ref()); }
             else { bib.arg(format!("{outdir}/{stem}")); }
             let result = bib.current_dir(root_dir).output().map_err(|e| format!("{tool}: {e}"))?;
@@ -527,14 +626,27 @@ fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<
         }
     }
     // Direct engines need another pass for references; bibliography needs two.
-    let passes = if bibliography.is_some() { 2 } else if ["pdflatex", "xelatex", "lualatex"].contains(&engine) { 1 } else { 0 };
-    for _ in 0..passes {
+    let direct = ["pdflatex", "xelatex", "lualatex"].contains(&engine);
+    let passes = if bibliography.is_some() { 2 } else if direct { 1 } else { 0 };
+    let mut before: Option<Vec<Option<Vec<u8>>>> = None;
+    let mut index = (success && direct).then(|| Index::new(root_dir.join(outdir),
+        Path::new(input).file_stem().unwrap_or_default().to_string_lossy().into_owned(), started));
+    // Only a document with an index gets the extra passes, until its page numbers settle.
+    for pass in 0..passes + 2 {
         if !success { break; }
+        let changed = index.as_mut().is_some_and(|i| i.sort(root_dir, outdir, &mut log));
+        let settled = index.as_ref().is_none_or(|i| i.off || before.as_ref() == Some(&i.pages()));
+        if pass >= passes && !changed && settled { break; }
+        before = index.as_ref().filter(|i| !i.off).map(Index::pages);
         let next = cmd.output().map_err(|e| format!("{engine}: {e}"))?;
         log.push_str("\n--- TUL Writer TeX pass ---\n");
         log.push_str(&String::from_utf8_lossy(&next.stdout));
         log.push_str(&String::from_utf8_lossy(&next.stderr));
         success = next.status.success();
+    }
+    if success && index.is_some_and(|i| i.failed) {
+        // At the end: the list of problems shows the last pass only.
+        log.push_str("\nLaTeX Warning: Rejstřík se nepodařilo vytvořit (makeindex). V PDF může chybět nebo být starý.\n");
     }
 
     let stem = Path::new(input).file_stem().unwrap_or_default().to_string_lossy();
@@ -637,7 +749,7 @@ fn run_synctex(root_dir: &Path, args: &[&str]) -> Result<String, String> {
     // Apps launched from Finder don't inherit the shell PATH, so also try MacTeX's fixed location.
     for bin in ["synctex", "/Library/TeX/texbin/synctex"] {
         if let Ok(out) = tool_command(bin).args(args).current_dir(root_dir).output() {
-            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+            return Ok(bundled_tex::text(&out.stdout));
         }
     }
     Err("SyncTeX isn't installed. It comes with TeX Live (MacTeX).".into())
@@ -2230,6 +2342,18 @@ fn free_dir(parent: &Path, name: &str) -> PathBuf {
     dir
 }
 
+/// Whether a name in a zip is an ordinary file below the project. Windows reads `x/D:/a.tex` as another drive,
+/// `a.tex:b` as a hidden part of a file and `NUL` as a device.
+fn safe_zip_name(raw: &str) -> bool {
+    raw.split(['/', '\\']).filter(|p| !p.is_empty()).all(|part| {
+        let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| "123456789¹²³".contains(c)));
+        !part.contains([':', '<', '>', '"', '|', '?', '*']) && !part.chars().any(char::is_control)
+            && !["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) && !numbered("COM") && !numbered("LPT")
+            && (part == "." || part == ".." || !part.ends_with(['.', ' ']))
+    })
+}
+
 /// Unpacks a project zip (Overleaf: Menu > Download > Source) into a new folder in `parent`
 /// and returns its path. A single folder wrapping everything is unwrapped.
 fn unzip_project(zip_path: &Path, parent: &Path) -> Result<PathBuf, String> {
@@ -2242,6 +2366,10 @@ fn unzip_project(zip_path: &Path, parent: &Path) -> Result<PathBuf, String> {
         let Some(name) = entry.enclosed_name() else { continue };
         if name.components().any(|c| c.as_os_str() == "__MACOSX") {
             continue;
+        }
+        let shown = entry.name().map(|n| n.into_owned()).unwrap_or_default();
+        if !safe_zip_name(&shown) || !name.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            return Err(format!("ZIP obsahuje soubor s názvem, který Windows neumí bezpečně uložit: {shown}"));
         }
         names.push((i, name, entry.is_dir()));
     }
@@ -2260,6 +2388,9 @@ fn unzip_project(zip_path: &Path, parent: &Path) -> Result<PathBuf, String> {
             continue;
         }
         let out = dest.join(&rel);
+        if !out.starts_with(&dest) {
+            return Err("ZIP obsahuje soubor mimo složku projektu.".into());
+        }
         if dir {
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             continue;
@@ -2275,10 +2406,13 @@ fn unzip_project(zip_path: &Path, parent: &Path) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-async fn import_zip(zip: String, parent: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || unzip_project(Path::new(&zip), Path::new(&parent)).map(|p| p.to_string_lossy().into_owned()))
+async fn import_zip(app: tauri::AppHandle, zip: String, parent: String) -> Result<String, String> {
+    let project = tauri::async_runtime::spawn_blocking(move || unzip_project(Path::new(&zip), Path::new(&parent)))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    // Word mode opens only copies this app made itself.
+    tauri::Manager::state::<hybrid_lab::LabRoot>(&app).remember(&project);
+    Ok(project.to_string_lossy().into_owned())
 }
 
 /// Clones a git repository (an Overleaf project's git link, GitHub, ...) into `parent`.
@@ -2365,7 +2499,7 @@ fn tools_dir() -> PathBuf {
     if cfg!(target_os = "macos") {
         PathBuf::from(home).join("Library/Application Support/com.georgekiritsis.scribe/bin")
     } else if cfg!(windows) {
-        PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Scribe").join("bin")
+        PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("TUL Writer Hybrid Lab").join("bin")
     } else {
         let data = std::env::var("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(home).join(".local/share"));
         data.join("scribe").join("bin")
@@ -2582,7 +2716,7 @@ struct Tools {
 
 fn find_tools() -> Tools {
     Tools {
-        tex: ["tectonic", "latexmk", "pdflatex"].into_iter().find(|bin| has(bin)).map(String::from),
+        tex: if bundled_tex::active() { Some("LaTeX".into()) } else { ["tectonic", "latexmk", "pdflatex"].into_iter().find(|bin| has(bin)).map(String::from) },
         python: find_python().ok(),
     }
 }
@@ -2736,6 +2870,7 @@ pub fn run() {
     leave_appimage_env();
     adopt_shell_path();
     add_tools_dir_to_path();
+    bundled_tex::start();
     // `scribe --check-tools` prints what the app can find, without opening a window: the quickest
     // way to see why compiling or notebooks don't work on a machine.
     if std::env::args().any(|a| a == "--check-tools") {
@@ -2774,16 +2909,19 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(updates::UpdateState::default())
-        .setup(|app| { updates::diagnostics(app); Ok(()) })
+        .manage(hybrid_lab::LabRoot::from_args())
+        .setup(|app| {
+            use tauri::Manager;
+            if let Ok(dir) = app.path().app_config_dir() { app.state::<hybrid_lab::LabRoot>().load(dir.join("word-imports.json")); }
+            Ok(())
+        })
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
-            initial_project, list_files, list_dirs, create_dir, rename_path, delete_path, import_files,
-            updates::check_app_update, updates::download_app_update, updates::install_app_update,
+            initial_project, lab_start_writing, list_files, list_dirs, create_dir, rename_path, delete_path, import_files,
+            hybrid_lab::lab_analyze, hybrid_lab::lab_word_support, docx_import::docx_import, hybrid_lab::lab_crop, hybrid_lab::lab_asset, hybrid_lab::lab_import_image, hybrid_lab::lab_project_image, hybrid_lab::lab_numbers, hybrid_lab::lab_label, hybrid_lab::lab_sources, hybrid_lab::lab_sources_save,
             workspace::read_workspace_settings, workspace::write_workspace_settings, workspace::create_template_project,
             semester_edit::read_semester_details, semester_edit::save_semester_details,
-            document_metadata::read_document_details, presentation_edit::save_presentation_details,
+            document_metadata::read_document_details, presentation_edit::save_presentation_details, thesis_edit::save_thesis_details,
             pdf_export::export_pdf,
             read_file, write_file, documents::read_document, documents::save_document, read_binary, compile, compile_snippet, pdf_to_svg, compile_diff, git_log,
             ai::ai_stream, ai::ai_set_key, ai::ai_has_key, ai::ai_cancel, ai::ai_models,
@@ -2805,6 +2943,18 @@ mod tests {
 
     /// Tests that run the example's notebook or compile it share one folder; take turns.
     static EXAMPLE: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn the_build_folder_gets_the_folders_of_the_chapters() {
+        let dir = std::env::temp_dir().join(format!("tul-writer-mirror-{}", std::process::id()));
+        for d in ["kap/vnitrni", "obrazky", "build", ".git/x"] { std::fs::create_dir_all(dir.join(d)).unwrap(); }
+        for f in ["prace.tex", "kap/vnitrni/a.TEX", "obrazky/o.png", ".git/x/b.tex"] { std::fs::write(dir.join(f), "x").unwrap(); }
+        mirror_tex_dirs(&dir, BUILD_DIR);
+        mirror_tex_dirs(&dir, BUILD_DIR);
+        assert!(dir.join("build/kap/vnitrni").is_dir());
+        assert!(!dir.join("build/obrazky").exists() && !dir.join("build/.git").exists() && !dir.join("build/build").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn tul_writer_open_edit_save_compile_pdf() {
@@ -2869,6 +3019,65 @@ mod tests {
         assert!(delete_path(root.clone(), "".into()).is_err());
         assert!(delete_path(root.clone(), "../x".into()).is_err());
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn index_is_sorted_once_per_change_and_never_stale() {
+        let dir = std::env::temp_dir().join(format!("scribe-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("build")).unwrap();
+        let now = SystemTime::now;
+        let build = dir.join("build");
+        let mut log = String::new();
+        // No .idx: nothing happens.
+        assert!(!Index::new(build.clone(), "main".into(), now()).sort(&dir, "build", &mut log));
+        // An .idx from an earlier run is not touched.
+        std::fs::write(build.join("main.idx"), "\\indexentry{a}{1}\n").unwrap();
+        assert!(!Index::new(build.clone(), "main".into(), now() + std::time::Duration::from_secs(60)).sort(&dir, "build", &mut log));
+        assert!(log.is_empty());
+        // An empty index removes the old one.
+        let started = now();
+        std::fs::write(build.join("main.idx"), "").unwrap();
+        std::fs::write(build.join("main.ind"), "old").unwrap();
+        let mut index = Index::new(build.clone(), "main".into(), started);
+        assert!(index.sort(&dir, "build", &mut log));
+        assert!(!build.join("main.ind").exists());
+        assert!(!index.sort(&dir, "build", &mut log), "unchanged entries are not sorted again");
+        // makeindex that fails (here: no such folder) is reported, the compile goes on without it.
+        std::fs::write(build.join("main.idx"), "\\indexentry{a}{1}\n").unwrap();
+        assert!(!index.sort(&dir, "missing", &mut log) && index.failed && index.off);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Needs TeX; run by hand: cargo test -- --ignored an_index
+    #[test]
+    #[ignore]
+    fn an_index_gets_into_the_pdf_folder_and_can_be_removed() {
+        let dir = std::env::temp_dir().join(format!("scribe-index-tex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".tulwriter")).unwrap();
+        std::fs::write(dir.join(".tulwriter/project.json"), r#"{"main":"main.tex","engine":"xelatex","bibliography":null,"template":"hybrid-lab"}"#).unwrap();
+        let root = dir.to_string_lossy().to_string();
+        let doc = |body: &str| format!("\\documentclass{{article}}\\usepackage{{makeidx}}\\makeindex\\begin{{document}}\\tableofcontents\\newpage\\section{{A}}{body}\\printindex\\end{{document}}\n");
+        let passes = |log: &str| log.matches("--- TUL Writer TeX pass ---").count();
+        std::fs::write(dir.join("main.tex"), doc("Text\\index{slovo}\\newpage x\\index{slovo}")).unwrap();
+        let res = compile_blocking(&root, "main.tex").unwrap();
+        assert!(res.ok, "{}", res.log);
+        let ind = std::fs::read_to_string(dir.join("build/main.ind")).unwrap();
+        assert!(ind.contains("slovo, 2, 3"), "{ind}");
+        assert!(passes(&res.log) <= 3, "{}", passes(&res.log));
+        // The index is used: the last pass read it.
+        let last = std::fs::read_to_string(dir.join("build/main.log")).unwrap();
+        assert!(last.replace('\n', "").contains("main.ind"), "{last}");
+        // No entries any more: no old index.
+        std::fs::write(dir.join("main.tex"), doc("Text")).unwrap();
+        let res = compile_blocking(&root, "main.tex").unwrap();
+        assert!(res.ok && !dir.join("build/main.ind").exists(), "{}", res.log);
+        // A document without an index: one extra pass, as before.
+        std::fs::write(dir.join("main.tex"), "\\documentclass{article}\\begin{document}A\\end{document}").unwrap();
+        let res = compile_blocking(&root, "main.tex").unwrap();
+        assert!(res.ok && passes(&res.log) == 1 && !res.log.contains("makeindex"), "{}", res.log);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3231,6 +3440,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    // WORD-MAIN-001
+    #[test]
+    fn a_zip_never_writes_outside_its_folder() {
+        use std::io::Write as _;
+        let base = std::env::temp_dir().join(format!("lab-unzip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let make = |name: &str| {
+            let path = base.join("a.zip");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for n in ["main.tex", name] {
+                zip.start_file(n, options).unwrap();
+                zip.write_all(b"x").unwrap();
+            }
+            zip.finish().unwrap();
+            unzip_project(&path, &base)
+        };
+        for bad in ["dir/C:/x/evil.tex", "a/D:/b/../c.tex", "C:evil.tex", "main.tex:skryte.tex", "dir/NUL", "nul.tex", "com1.tex", "a\\D:\\b.tex", "obr?.png", "tecka./a.tex"] {
+            assert!(make(bad).is_err(), "{bad}");
+        }
+        // Nothing but the zip itself is left behind.
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1);
+        for good in ["obrázky/Můj graf (1).png", ".latexmkrc", "a.b.c/aux-data.txt", "kapitoly/console.tex"] {
+            assert!(make(good).is_ok(), "{good}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn picks_the_tectonic_build_for_this_computer() {
         let releases = r#"[
@@ -3314,3 +3552,4 @@ mod tests {
         assert!(info2.figure_ids.contains(&"fig-curves".to_string()));
     }
 }
+

@@ -21,3 +21,4 @@ export async function openFile(path: string) {
   if (editor.reloadError) throw Error(editor.reloadError);
 }
 export function setStatus(message: string, kind: string) { editor.calls.push(["status", message, kind]); }
+export async function refreshFiles() { editor.calls.push("refreshFiles"); }

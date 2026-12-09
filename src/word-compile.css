@@ -1,0 +1,56 @@
+/* WORD-COMPILE-001: writing without the PDF beside the text; the finished PDF over the whole window. */
+
+/* Writing: the PDF pane and its splitter are hidden by CSS only (the saved layout stays as it was),
+   so the page is centred over the full width like in Word. */
+:root[data-lab-mode=word] #layout > :is(#pdf-pane, [data-split="pdf"]) { display: none; }
+:root[data-lab-mode=word] #layout:not(.no-sidebar) { grid-template-columns: calc(var(--sidebar-w, 232px) + 41px) 1px minmax(0, 1fr); }
+:root[data-lab-mode=word] #layout.no-sidebar { grid-template-columns: minmax(0, 1fr); }
+
+/* Protected LaTeX in Word mode: no source text, only a comment (hidden), a page break or a label. */
+.lab-word-chip, .lab-word-pagebreak { display: none; }
+:root[data-lab-mode=word] .lab-object[data-kind=opaque] > pre { display: none; }
+:root[data-lab-mode=word] .lab-page .lab-object[data-kind=opaque] { border-left: 0; padding-left: 0; }
+:root[data-lab-mode=word] .lab-object[data-word=comment] { display: none; }
+:root[data-lab-mode=word] .lab-word-chip {
+  display: inline-flex; align-items: center; gap: 4px; margin: 2px 0;
+  padding: 1px 8px; border: 1px solid #d6d4e2; border-radius: 4px;
+  background: #eeedf3; color: #5b5873; font: 12px "Segoe UI", system-ui, sans-serif; cursor: pointer;
+}
+:root[data-lab-mode=word] .lab-word-chip:hover { border-color: var(--ws-accent, #4b3a9c); color: var(--ws-accent, #4b3a9c); }
+:root[data-lab-mode=word] .lab-word-pagebreak {
+  display: flex; align-items: center; gap: 10px; width: 100%; margin: 14px 0; padding: 0;
+  border: 0; background: none; color: #8a8a96; font: 11px "Segoe UI", system-ui, sans-serif; cursor: pointer;
+}
+:root[data-lab-mode=word] .lab-word-pagebreak::before,
+:root[data-lab-mode=word] .lab-word-pagebreak::after { content: ""; flex: 1; border-top: 1px dashed #a3a3ae; }
+:root[data-lab-mode=word] :is(.lab-word-chip, .lab-word-pagebreak):focus-visible { outline: 2px solid var(--ws-accent, #4b3a9c); outline-offset: 2px; }
+
+/* The finished PDF over the whole window (between the bar and the Word status bar). */
+#wv-bar, #wv-error { display: none; }
+:root[data-lab-mode=word][data-word-view=pdf] #wv-bar {
+  display: flex; align-items: center; gap: 14px; position: fixed; z-index: 1401; inset: 0 0 auto 0; height: 48px;
+  padding: 0 12px; background: var(--ws-accent, #4b3a9c); color: #fff; font: 13px "Segoe UI", system-ui, sans-serif;
+}
+#wv-back { background: #fff; color: var(--ws-accent, #4b3a9c); border: 0; border-radius: 6px; padding: 7px 14px; font: 700 13.5px "Segoe UI", system-ui, sans-serif; cursor: pointer; }
+#wv-back:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+#wv-title { flex: 1; min-width: 0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#wv-state { min-width: 12em; text-align: right; font-size: 12.5px; }
+#wv-state[data-state=err] { font-weight: 700; }
+:root[data-lab-mode=word][data-word-view=pdf] #layout > #pdf-pane {
+  display: flex; position: fixed; z-index: 1400; inset: 48px 0 26px 0; width: auto; background: #3b3d46;
+}
+:root[data-lab-mode=word][data-word-view=pdf] #wv-error:not([hidden]) {
+  display: block; position: fixed; z-index: 1402; top: 120px; left: 50%; transform: translateX(-50%);
+  width: min(560px, 90vw); padding: 22px 26px; border-radius: 8px; background: var(--bg, #fff); color: var(--fg, #222);
+  box-shadow: 0 6px 24px #0007; font: 13.5px "Segoe UI", system-ui, sans-serif;
+}
+#wv-error h2 { margin: 0 0 8px; font-size: 17px; }
+#wv-error p { margin: 0 0 10px; overflow-wrap: anywhere; }
+#wv-error .wv-hint { color: var(--fg-dim, #666); font-size: 12.5px; }
+#wv-error button { background: var(--ws-accent, #4b3a9c); color: #fff; border: 0; border-radius: 6px; padding: 7px 14px; font-weight: 700; cursor: pointer; }
+
+/* The ribbon's side-preview toggle and source-width slider have no meaning in Word mode any more. */
+:root[data-lab-mode=word] #word-toolbar :is(#ux-preview, .ux-split) { display: none; }
+
+/* Like a print preview: pages stay a readable size and are centred instead of filling a wide window. */
+:root[data-lab-mode=word][data-word-view=pdf] #pdf-scroll { width: min(100%, 960px); margin: 0 auto; }

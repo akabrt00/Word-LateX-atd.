@@ -4,8 +4,9 @@ import { DocumentSession, type DocumentSnapshot } from "./document-session";
 
 export async function readDocument(root: string, rel: string) {
   const snapshot = await invoke<DocumentSnapshot>("read_document", { root, rel });
+  const crlf = snapshot.content.includes("\r\n") && !snapshot.content.replaceAll("\r\n", "").includes("\n");
   const session = new DocumentSession(snapshot, (content, expectedRevision) =>
-    invoke<string>("save_document", { root, rel, content, expectedRevision }));
+    invoke<string>("save_document", { root, rel, content: crlf ? content.replace(/\r?\n/g, "\r\n") : content, expectedRevision }));
   return { ...snapshot, session };
 }
 
@@ -17,3 +18,4 @@ export async function resolveFileConflict(error: unknown, rel: string, reload: (
     { title: "Soubor se změnil na disku", kind: "warning", okLabel: "Načíst z disku", cancelLabel: "Ponechat moje úpravy" });
   if (yes) await reload();
 }
+

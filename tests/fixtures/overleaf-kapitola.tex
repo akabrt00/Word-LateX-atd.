@@ -1,0 +1,96 @@
+% WORD-UNLOCK-001: a chapter written by hand the way Overleaf users write it (synthetic text, no real thesis).
+\chapter{Měření}\label{kap:mereni}
+
+Měřicí obvod je na obrázku~\ref{fig:obvod}. Výsledky shrnuje tabulka~\ref{tab:vysledky}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{obrazky/obvod.png}
+    \caption{Schéma měřicího obvodu s~rezistorem}
+    \label{fig:obvod}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[scale=0.5]{grafy/zavislost}
+  \caption{Závislost napětí $U$ na proudu $I$ podle \cite{novak2020}\label{fig:graf}}
+\end{figure}
+
+\begin{figure}
+  \centering
+  \begin{subfigure}{0.45\textwidth}
+    \includegraphics[width=\textwidth]{a.png}
+    \caption{První}
+  \end{subfigure}
+  \caption{Dvě části}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Naměřené hodnoty}
+  \label{tab:vysledky}
+  \begin{tabular}{@{}lcr@{}}
+    \toprule
+    \textbf{Vzorek} & \textbf{Napětí [V]} & \textbf{Proud [mA]} \\
+    \midrule
+    A & 1,25 & 10 \\
+    B & 2,50 & $20 \pm 1$ \\ % druhý vzorek
+    \multicolumn{2}{c}{Průměr} & 15 \\
+    C &  & 30 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[h]
+\begin{center}
+\begin{tabularx}{\textwidth}{|X|X|}
+\hline
+Vlastnost & Hodnota 50~\% \\ \hline
+Hmotnost & 3 kg \\ \hline
+\end{tabularx}
+\end{center}
+\caption{Vlastnosti}
+\end{table}
+
+\begin{center}
+\begin{tabular}{ll}
+Jméno & Hodnota \\
+x & 1 \\
+\end{tabular}
+\end{center}
+
+Vztah mezi veličinami popisuje rovnice
+\begin{equation}
+    U = R \cdot I
+    \label{eq:ohm}
+\end{equation}
+a pro výkon platí
+\begin{align}
+    P &= U I \label{eq:vykon} \\
+      &= R I^2 \nonumber
+\end{align}
+
+\[
+  E = \frac{1}{2} m v^2
+\]
+
+\begin{equation*}
+  f(x) = \begin{cases} 1 & x > 0 \\ 0 & \text{jinak} \end{cases}
+\end{equation*}
+
+\begin{itemize}\setlength{\itemsep}{0pt}
+    \item první bod
+    \item druhý bod
+\end{itemize}
+
+\begin{itemize*}
+\item krátký
+\item seznam
+\end{itemize*}
+
+\appendix
+
+\medskip
+
+\phantomsection
+\addcontentsline{toc}{chapter}{Závěr}

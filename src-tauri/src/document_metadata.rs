@@ -50,6 +50,7 @@ pub(super) fn iso_date(value: &str) -> Result<String, String> {
 pub(crate) enum EditableDetails {
     Semester(crate::semester_edit::SemesterSnapshot),
     Presentation(crate::presentation_edit::PresentationSnapshot),
+    Thesis(crate::thesis_edit::ThesisSnapshot),
 }
 
 #[tauri::command]
@@ -59,6 +60,7 @@ pub(crate) fn read_document_details(root: String) -> Result<EditableDetails, Str
     match build.template.as_str() {
         "tul-semester" => crate::semester_edit::read_semester_details(root).map(EditableDetails::Semester),
         "tul-presentation" => crate::presentation_edit::read_presentation_details(root).map(EditableDetails::Presentation),
-        _ => Err("Dodatečná úprava údajů je zatím dostupná pro semestrální práci a prezentaci TUL. Ostatní dokumenty upravte ve zdroji.".into()),
+        "tul-thesis" => crate::thesis_edit::read_thesis_details(root).map(EditableDetails::Thesis),
+        _ => Err("Dodatečná úprava údajů je zatím dostupná pro závěrečnou práci, semestrální práci a prezentaci TUL. Ostatní dokumenty upravte ve zdroji.".into()),
     }
 }

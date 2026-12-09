@@ -25,6 +25,13 @@ for (const field of fields) {
   });
 }
 
+/** WORD-START-003: the name is shared with "O mně" on the start screen. */
+export function setProfileName(name: string) {
+  profile.name = name;
+  save();
+  render();
+}
+
 /** Load the saved profile; the first time, start from the name and email git already knows. */
 export async function loadProfile() {
   let saved: Partial<Profile> | null = null;

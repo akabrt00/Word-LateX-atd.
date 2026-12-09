@@ -17,13 +17,15 @@ import { closeReader, isPaper, openReader } from "./reader";
 import { closeTour, tourOnFirstProject } from "./tour";
 import { restoreCursor, restoreSession, saveSession } from "./session";
 import { loadSettings, resetSettings, toggleSettings } from "./settings";
+import { pickPaper } from "./paper";
 import { closeSide, sideFile } from "./split";
 import { renderFileInfo } from "./statusbar";
 import { refreshFiles } from "./sidebar";
 import { dropTabs, noteOpened, resetTabs, showNoFile, stashEditor, takeStashed } from "./tabs";
 import { canRunFile, resetTerminal } from "./terminal";
 import { refreshIndex, refreshIndexSoon, VALUES_TEX } from "./texindex";
-import { getRecent, renderRecent, setRecent, showWelcome } from "./welcome";
+import { forgetRecentPath, renderRecent, showWelcome, touchRecentPath } from "./welcome";
+import { revealStart } from "./start-screen";
 
 let documentSession: DocumentSession | null = null;
 
@@ -41,10 +43,11 @@ export async function openProject(path: string, { requireMain = false } = {}) {
   try {
     files = await invoke<string[]>("list_files", { root: path });
   } catch {
-    setRecent(getRecent().filter((p) => p !== path));
+    forgetRecentPath(path);
     renderRecent();
     errEl.textContent = `Projekt ${baseName(path)} nelze otevřít. Složka mohla být přesunutá, odstraněná nebo není přístupná.`;
     errEl.hidden = false;
+    revealStart();
     if (requireMain) throw new Error(errEl.textContent);
     return;
   }
@@ -54,13 +57,14 @@ export async function openProject(path: string, { requireMain = false } = {}) {
   await resetTerminal();
   closeTour();
   setRoot(path);
+  document.dispatchEvent(new CustomEvent("project-root", { detail: path }));
   documentSession = null;
   setCurrent(null);
   assignDirty(false);
   resetPdf();
   clearProblems();
   resetTabs();
-  setRecent([path, ...getRecent().filter((p) => p !== path)]);
+  touchRecentPath(path);
   $("project-name").textContent = baseName(path);
   renderCrumb();
   setStatus("");
@@ -88,11 +92,9 @@ export async function openProject(path: string, { requireMain = false } = {}) {
 /** The .tex file that declares \documentclass (projects from Overleaf often aren't main.tex). */
 async function findPaper(path: string, files: string[]): Promise<string> {
   const tex = files.filter((f) => f.endsWith(".tex") && f !== VALUES_TEX && !f.startsWith(".")).sort((a, b) => a.split("/").length - b.split("/").length);
-  for (const f of tex.slice(0, 40)) {
-    const text = await invoke<string>("read_file", { root: path, rel: f }).catch(() => "");
-    if (/^[^%\n]*\\documentclass/m.test(text)) return f;
-  }
-  return tex[0] ?? "main.tex";
+  const texts: { file: string; text: string }[] = [];
+  for (const file of tex.slice(0, 40)) texts.push({ file, text: await invoke<string>("read_file", { root: path, rel: file }).catch(() => "") });
+  return pickPaper(texts) ?? tex[0] ?? "main.tex";
 }
 
 export async function closeProject() {
@@ -105,6 +107,7 @@ export async function closeProject() {
   $("btn-run-file").hidden = true;
   closeTour();
   setRoot(null);
+  document.dispatchEvent(new CustomEvent("project-root", { detail: null }));
   documentSession = null;
   setCurrent(null);
   assignDirty(false);
@@ -198,7 +201,8 @@ export async function showFilePreview(rel: string) {
   }
 }
 
-export async function openFile(rel: string) {
+/** `keepMain`: the file is a part of the paper that is open (WORD-FILES-001). */
+export async function openFile(rel: string, keepMain = false) {
   if (!root) return;
   if (dirty) await save();
   if (rel === sideFile) await closeSide(); // one editor per file: it moves to the main pane
@@ -253,7 +257,7 @@ export async function openFile(rel: string) {
   noteOpened(rel);
   if (!back) restoreCursor(rel); // a tab reopened from a saved session returns to its place
   renderCrumb();
-  if (rel.endsWith(".tex") && text.includes("\\documentclass")) setMainFile(rel);
+  if (!keepMain && rel.endsWith(".tex") && /^[^%\n]*\\documentclass(?!(?:\[[^\]]*\])?\{subfiles\})/mu.test(text)) setMainFile(rel);
   markProblemsInEditor();
   await refreshFiles();
   await updateNotebookView(text);
@@ -305,4 +309,11 @@ export async function save() {
     if (dirty) throw new Error("Během ukládání přibyly další úpravy. Uložte soubor znovu.");
   }
   refreshIndexSoon(); // new labels, citations or figure cells
+}
+
+/** Identity follows the current main-editor session, including project and tab changes. */
+export function labDocument() {
+  if (!root || !current || !documentSession || isNotebook() || $("editor").hidden) return null;
+  return { root, rel: current, session: documentSession, doc: view.state.doc,
+    source: view.state.doc.toString(), diskRevision: documentSession.revision };
 }

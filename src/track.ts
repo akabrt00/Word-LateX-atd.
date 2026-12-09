@@ -25,6 +25,8 @@ const tracker = EditorState.transactionFilter.of((tr): Transaction | Transaction
   if (!trackPrefs.on || !tr.docChanged || tr.annotation(own)) return tr;
   // typing, deleting, pasting, completing: what the author writes. Not the TikZ canvas or drags.
   if (!(tr.isUserEvent("input") || tr.isUserEvent("delete")) || tr.isUserEvent("input.tikz") || tr.isUserEvent("input.drag")) return tr;
+  // WORD-REV-002: a paragraph patch of Word mode is tracked there already (word-track.ts), never wrapped again here.
+  if (tr.isUserEvent("input.type.word")) return tr;
   const changes: { from: number; to: number; text: string }[] = [];
   tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => changes.push({ from: fromA, to: toA, text: inserted.toString() }));
   if (changes.length !== 1) return tr; // several cursors: left as typed

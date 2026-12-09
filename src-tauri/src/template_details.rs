@@ -11,7 +11,7 @@ pub(crate) enum TemplateDetails {
     Poster(PosterDetails),
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ThesisDetails {
     pub faculty: String, pub work_type: String, pub title: String, pub title_en: String,

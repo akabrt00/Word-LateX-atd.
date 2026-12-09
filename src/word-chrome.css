@@ -1,0 +1,97 @@
+/* WORD-SHELL-001: Word-style title bar (#ws-top) and status bar (#ws-status).
+   Visible only in Word mode. The app's --accent is the TUL gold, which is unreadable under white
+   text, so the chrome uses its own --ws-accent (Word-like purple); override it on :root if needed. */
+#ws-top, #ws-status { display: none; }
+
+:root[data-lab-mode=word] {
+  --ws-bg: var(--ws-accent, #4b3a9c);
+  --ws-fg: #fff;
+  --ws-hover: rgba(255, 255, 255, .16);
+  --ws-press: rgba(255, 255, 255, .26);
+}
+
+/* #app is a fixed 4-row grid; in Word mode switch to a column so the extra bars (and whatever
+   chrome the integrator hides) cannot shift the rows. */
+:root[data-lab-mode=word] #app { display: flex; flex-direction: column; }
+:root[data-lab-mode=word] #app > #layout { flex: 1 1 auto; min-height: 0; }
+:root[data-lab-mode=word] #app > :is(#ws-top, #ws-status, #titlebar, #toolbar, #statusbar) { flex: none; }
+
+/* ---------- Title bar ---------- */
+:root[data-lab-mode=word] #ws-top {
+  display: flex; align-items: center; gap: 10px;
+  height: 40px; padding: 0 10px; box-sizing: border-box; min-width: 0;
+  background: var(--ws-bg); color: var(--ws-fg);
+  font: 13px var(--font, "Segoe UI", system-ui, sans-serif);
+  user-select: none;
+}
+#ws-top .ws-btn, #ws-status .ws-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 28px; height: 28px; padding: 0 6px;
+  border: 0; border-radius: 4px; background: transparent; color: inherit;
+  font: inherit; cursor: pointer;
+}
+#ws-top .ws-btn:hover:not(:disabled), #ws-status .ws-btn:hover:not(:disabled) { background: var(--ws-hover); }
+#ws-top .ws-btn:disabled { opacity: .45; cursor: default; }
+#ws-top .ws-btn:focus-visible, #ws-status .ws-btn:focus-visible, #ws-top input:focus-visible, #ws-zoom:focus-visible {
+  outline: 2px solid #fff; outline-offset: 1px;
+}
+#ws-top .ws-quick { display: flex; gap: 2px; flex: none; }
+#ws-top .ws-quick .ws-btn { font-size: 15px; }
+
+/* Mode switch moved in from #toolbar. */
+#ws-modes { flex: none; display: flex; }
+#ws-top #lab-modes { display: flex; gap: 2px; padding: 2px; border-radius: 6px; background: rgba(255, 255, 255, .12); }
+#ws-top #lab-modes button { color: rgba(255, 255, 255, .88); background: transparent; padding: 3px 10px; border-radius: 4px; }
+#ws-top #lab-modes button:hover { background: var(--ws-hover); }
+#ws-top #lab-modes button[aria-pressed=true] { background: #fff; color: var(--ws-bg); font-weight: 650; }
+
+/* Centered title; flexes and truncates first. */
+#ws-title {
+  flex: 1 1 auto; min-width: 0; text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#ws-title .ws-title-main { font-weight: 600; }
+#ws-title .ws-title-meta { opacity: .75; font-size: 12px; }
+
+/* Find box moved in from the ribbon (.rb-quick .rb-find). */
+#ws-search-slot { flex: none; display: flex; align-items: center; }
+#ws-search-slot .rb-find { display: flex; align-items: center; gap: 4px; margin: 0; }
+#ws-search-slot #word-find {
+  width: 280px; max-width: 28vw; height: 28px; box-sizing: border-box; padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, .28); border-radius: 14px;
+  background: rgba(255, 255, 255, .16); color: #fff; font: inherit; font-size: 13px;
+}
+#ws-search-slot #word-find::placeholder { color: rgba(255, 255, 255, .85); }
+#ws-search-slot #word-find:focus { background: rgba(255, 255, 255, .24); outline: none; border-color: #fff; }
+#ws-search-slot .rb-btn { color: #fff; background: transparent; border: 0; border-radius: 4px; }
+#ws-search-slot .rb-btn:hover { background: var(--ws-hover); }
+#ws-search-slot .rb-hint { color: rgba(255, 255, 255, .85); font-size: 11px; }
+
+#ws-top .ws-pdf { flex: none; padding: 0 12px; border: 1px solid rgba(255, 255, 255, .45); font-weight: 600; }
+#ws-top .ws-pdf[aria-pressed=true] { background: #fff; color: var(--ws-bg); }
+
+/* ---------- Status bar ---------- */
+:root[data-lab-mode=word] #ws-status {
+  display: flex; align-items: center; gap: 16px;
+  height: 26px; padding: 0 10px; box-sizing: border-box; min-width: 0;
+  background: var(--ws-bg); color: var(--ws-fg);
+  font: 12px var(--font, "Segoe UI", system-ui, sans-serif);
+  white-space: nowrap; user-select: none;
+}
+#ws-status .ws-item { flex: none; }
+#ws-numbers { border-radius: 4px; padding: 1px 8px; font-weight: 600; background: #fff2c4; color: #6b4f00; }
+#ws-numbers[data-state=current] { background: #d8f3dd; color: #14532d; }
+#ws-status #ws-message { flex: 0 1 auto; min-width: 0; max-width: 40ch; overflow: hidden; text-overflow: ellipsis; opacity: .9; }
+#ws-status #ws-message:empty { display: none; }
+#ws-status .ws-gap { flex: 1 1 auto; }
+#ws-status .ws-zoom { display: flex; align-items: center; gap: 4px; flex: none; }
+#ws-status .ws-btn { min-width: 20px; height: 20px; padding: 0 4px; font-size: 13px; }
+#ws-status .ws-fit { font-size: 12px; padding: 0 8px; }
+#ws-status .ws-fit[aria-pressed=true] { background: var(--ws-press); }
+#ws-zoom { width: 100px; margin: 0; accent-color: #fff; }
+#ws-zoom-label { min-width: 5.5em; text-align: right; }
+
+@media (max-width: 900px) {
+  #ws-search-slot #word-find { width: 160px; }
+  #ws-title .ws-title-meta, #ws-status #ws-lang { display: none; }
+}

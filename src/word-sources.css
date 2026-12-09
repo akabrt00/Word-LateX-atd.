@@ -1,0 +1,22 @@
+/* WORD-CITE-001: citations in the text, the list of sources and the form of one source. */
+.lab-cite{background:#e6f3ee;color:#0f5a41;border-radius:3px;padding:0 3px;cursor:pointer}
+.lab-cite:hover{outline:1px solid #1f7a5a}
+.lab-cite[data-number=old]{color:#73737d;border-bottom:2px dotted #b58a00}
+.lab-cite[data-number=new]{background:#fff2c4;color:#6b4f00}
+.lab-cite.missing{background:#fde3e1;color:#b3261e;font-weight:700}
+.wc-dialog{width:min(620px,92vw)}
+.wc-list{max-height:290px}
+.wc-line{display:flex;border-bottom:1px solid #eee}
+.wc-line:last-child{border-bottom:0}
+.wc-line .wr-item{border-bottom:0;flex:1;min-width:0}
+.wc-line .wr-item>span{flex:1;min-width:0}
+.wr-item .wc-number{font-size:14px;width:34px}
+.wc-unused{font-style:normal;font-size:11px;color:#777;flex:none}
+.wc-edit{border:0;background:#fff;color:#4b3a9c;width:40px;flex:none;font-size:16px;cursor:pointer}
+.wc-edit:hover,.wc-edit:focus-visible{background:#efeaff;outline:none}
+#wc-new,#wc-find-go{border:1px solid #4b3a9c;border-radius:5px;background:#fff;color:#4b3a9c;padding:5px 12px;font:inherit;font-weight:600;cursor:pointer;flex:none}
+#wc-new:hover,#wc-find-go:hover{background:#efeaff}
+#wc-kind{flex:1;border:1px solid #bbb;border-radius:4px;padding:5px 8px;font:inherit;background:#fff;color:#222}
+.wc-form .wi-row>label{width:110px}
+.wc-form .wi-row[hidden]{display:none}
+.wc-form input:disabled{background:#f1f1f4;color:#777}
