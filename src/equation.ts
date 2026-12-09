@@ -49,7 +49,7 @@ export function mathBodyAt(doc: string, pos: number): MathBody | null {
 
 let mathlive: Promise<typeof import("mathlive")> | null = null;
 /** MathLive, set up to use the KaTeX fonts the app already has and to stay quiet. */
-function loadMathLive() {
+export function loadMathLive() {
   mathlive ??= import("mathlive").then((ml) => {
     ml.MathfieldElement.fontsDirectory = null;
     ml.MathfieldElement.soundsDirectory = null;

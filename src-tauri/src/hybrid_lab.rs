@@ -142,20 +142,15 @@ fn wizard_thesis(root: &Path, documents: &Path) -> bool {
     read_fixed(&dir, "project.json", 16 * 1024)
         .ok()
         .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
-        .is_some_and(|json| json.get("template").and_then(|t| t.as_str()) == Some("tul-thesis"))
+        // WORD-TEMPL-001a: the semester work and the blank document of the wizard as well.
+        .is_some_and(|json| matches!(json.get("template").and_then(|t| t.as_str()), Some("tul-thesis" | "tul-semester" | "blank")))
 }
 
 /// WORD-HINT-001: why Word mode does not open a project, as a code the window explains in words:
 /// `WORD_UNSUPPORTED:template:<id>` (a project of another template of this app), `WORD_UNSUPPORTED:outside`
 /// (a TUL thesis outside the Lab's documents folder) or `WORD_UNSUPPORTED:other`.
 fn refusal(root: &Path) -> String {
-    let dir = root.join(".tulwriter");
-    let template = direct(&dir, true)
-        .ok()
-        .and_then(|_| read_fixed(&dir, "project.json", 16 * 1024).ok())
-        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
-        .and_then(|json| json.get("template")?.as_str().map(str::to_owned));
-    match template.as_deref() {
+    match project_setting(root, "template").as_deref() {
         Some("tul-thesis") => "WORD_UNSUPPORTED:outside".into(),
         Some(id) if !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => {
             format!("WORD_UNSUPPORTED:template:{id}")
@@ -442,15 +437,42 @@ fn paper_text(data: &[u8]) -> Result<&str, String> {
     std::str::from_utf8(data).ok().filter(|_| !mixed_line_ends(data)).ok_or_else(|| "Soubor není v UTF-8 nebo má smíšené konce řádků. Word režim ho neotevře.".into())
 }
 fn paper_main(root: &Path, rel: &str) -> bool {
-    !rel.contains(['/', '\\', ':']) && rel.ends_with(".tex") && crate::tul_build::is_thesis(root, rel)
+    !rel.contains(['/', '\\', ':']) && rel.ends_with(".tex") && (crate::tul_build::is_thesis(root, rel) || article_main(root, rel))
+}
+/// A string setting of `.tulwriter/project.json` (the wizard writes it), or None.
+fn project_setting(root: &Path, key: &str) -> Option<String> {
+    let dir = root.join(".tulwriter");
+    direct(&dir, true).ok()?;
+    let data = read_fixed(&dir, "project.json", 16 * 1024).ok()?;
+    serde_json::from_slice::<serde_json::Value>(&data).ok()?.get(key)?.as_str().map(str::to_owned)
+}
+/// WORD-TEMPL-001a: the main file of a semester work or a blank document the wizard made: the template and main
+/// file of project.json, and `\documentclass{article}` (with options) as its first class. Nothing else of `article`.
+fn article_main(root: &Path, rel: &str) -> bool {
+    matches!(project_setting(root, "template").as_deref(), Some("tul-semester" | "blank"))
+        && project_setting(root, "main").as_deref() == Some(rel)
+        && read_fixed(root, rel, 128 * 1024).ok().is_some_and(|data| first_class(&String::from_utf8_lossy(&data)) == Some("article"))
+}
+/// The class of the first `\documentclass[…]{class}` outside comments.
+fn first_class(text: &str) -> Option<&str> {
+    for line in text.lines() {
+        let code = line.char_indices().find(|&(i, c)| c == '%' && !line[..i].ends_with('\\')).map_or(line, |(i, _)| &line[..i]);
+        let Some(at) = code.find(r"\documentclass") else { continue };
+        let rest = code[at + 14..].trim_start();
+        let rest = if let Some(opts) = rest.strip_prefix('[') { opts.split_once(']')?.1.trim_start() } else { rest };
+        return rest.strip_prefix('{')?.split_once('}').map(|(class, _)| class.trim());
+    }
+    None
 }
 /// WORD-MAIN-001: the main file of a TUL thesis (a ZIP from Overleaf), WORD-FILES-001: or a file it reads. Reads only;
 /// what may be edited is decided in word-paper.ts, where everything that is not recognised stays as it is.
 /// `whole`: the project may be shown with all its files.
 fn analyze_paper(root: &Path, ctx: &Context, whole: bool) -> Result<Analysis, String> {
     let main = if paper_main(root, &ctx.rel) { ctx.rel.as_str() } else {
-        ctx.main.as_deref().filter(|m| whole && paper_main(root, m)).ok_or("Word režim otevře hlavní soubor práce v šabloně tulthesis.")?
+        ctx.main.as_deref().filter(|m| whole && paper_main(root, m)).ok_or("Word režim otevře hlavní soubor práce v šabloně tulthesis nebo semestrální práci a prázdný dokument z průvodce.")?
     };
+    let main_rel = main.to_string();
+    let main_rel = main_rel.as_str();
     let own = main == ctx.rel;
     let rel = ctx.rel.strip_prefix("./").unwrap_or(&ctx.rel);
     if !own && (rel.contains('\\') || rel.contains(':') || !rel.ends_with(".tex") || rel.split('/').any(|p| matches!(p, "" | "." | ".."))) {
@@ -523,7 +545,8 @@ fn analyze_paper(root: &Path, ctx: &Context, whole: bool) -> Result<Analysis, St
         buffer_revision: crate::documents::revision(ctx.source.as_bytes()),
         images: Vec::new(),
         blocks: Vec::new(),
-        thesis: true,
+        // WORD-TEMPL-001a: a semester work or a blank document starts its headings at \section.
+        thesis: crate::tul_build::is_thesis(root, main_rel),
         paper: true,
         setup,
         main,
@@ -712,7 +735,7 @@ fn word_support(lab: &LabRoot, path: &Path) -> Result<(), String> {
     if OTHER_TEMPLATES.iter().any(|id| why == format!("WORD_UNSUPPORTED:template:{id}")) { Err(why) } else { Ok(()) }
 }
 /// The wizard's templates Word mode does not open (WORD-TEMPL-001 is the design for them).
-const OTHER_TEMPLATES: [&str; 4] = ["tul-semester", "tul-presentation", "tul-poster", "blank"];
+const OTHER_TEMPLATES: [&str; 2] = ["tul-presentation", "tul-poster"];
 #[tauri::command]
 pub(crate) fn lab_crop(
     lab: State<'_, LabRoot>,
@@ -1821,7 +1844,7 @@ fn labels_elsewhere(root: &Path, own: &str) -> Vec<String> {
 #[tauri::command]
 pub(crate) async fn lab_numbers(lab: State<'_, LabRoot>, root: String, rel: Option<String>, own: Option<String>) -> Result<Numbers, String> {
     let root = approved_lab_root(&lab, &root)?;
-    let paper = rel.filter(|r| r != CHAPTER && !r.contains(['/', '\\', ':']) && crate::tul_build::is_thesis(&root, r));
+    let paper = rel.filter(|r| r != CHAPTER && paper_main(&root, r));
     Ok(read_numbers_of(&root, paper.as_deref(), own.as_deref()))
 }
 
@@ -2349,7 +2372,7 @@ mod tests {
         let deeper = documents.join("slozka").join("Prace");
         let outside = base.join("jinde").join("Prace");
         make(&thesis, "tul-thesis");
-        make(&semester, "tul-semester");
+        make(&semester, "tul-presentation");
         make(&deeper, "tul-thesis");
         make(&outside, "tul-thesis");
         let bare = documents.join("Bez");
@@ -2359,6 +2382,13 @@ mod tests {
         for dir in [&semester, &deeper, &outside, &bare] {
             lab.adopt(&dir.to_string_lossy(), Some(&documents));
             assert!(!lab.allows(dir), "{}", dir.display());
+        }
+        // WORD-TEMPL-001a: a semester work and a blank document of the wizard are adopted like a thesis.
+        for (name, template) in [("Semestralni", "tul-semester"), ("Prazdny", "blank")] {
+            let dir = documents.join(name);
+            make(&dir, template);
+            lab.adopt(&dir.to_string_lossy(), Some(&documents));
+            assert!(lab.allows(&dir), "{template}");
         }
         // Without the Lab's settings nothing is adopted.
         lab.adopt(&thesis.to_string_lossy(), None);
@@ -2381,16 +2411,47 @@ mod tests {
         assert_eq!(refusal(&bare), "WORD_UNSUPPORTED:other");
         make(&bare, "x\"<b>");
         assert_eq!(refusal(&bare), "WORD_UNSUPPORTED:other", "an odd template name is never passed on");
-        // A semester work the wizard made is remembered too, but Word mode still says it is LaTeX only.
+        // A presentation the wizard made is remembered too, but Word mode still says it is LaTeX only;
+        // WORD-TEMPL-001a: a semester work is not refused any more (its files are checked when Word mode reads them).
         lab.remember(&semester);
         assert!(lab.allows(&semester));
-        assert_eq!(word_support(&lab, &semester), Err("WORD_UNSUPPORTED:template:tul-semester".into()));
+        assert_eq!(word_support(&lab, &semester), Ok(()));
+        make(&semester, "tul-presentation");
+        assert_eq!(word_support(&lab, &semester), Err("WORD_UNSUPPORTED:template:tul-presentation".into()));
+        make(&semester, "tul-poster");
+        assert_eq!(word_support(&lab, &semester), Err("WORD_UNSUPPORTED:template:tul-poster".into()));
         assert_eq!(word_support(&lab, &thesis), Ok(()));
         assert_eq!(word_support(&lab, &outside), Err("WORD_UNSUPPORTED:outside".into()));
         // A remembered project of no wizard template (a ZIP import) is checked by its files later.
         lab.remember(&bare);
         assert_eq!(word_support(&lab, &bare), Ok(()));
         fs::remove_dir_all(&base).unwrap();
+    }
+    // WORD-TEMPL-001a
+    #[test]
+    fn a_semester_work_or_blank_document_of_the_wizard_is_a_paper_with_sections() {
+        assert_eq!(first_class("% \\documentclass{x}\n\\documentclass[a4paper,12pt]{article}\n"), Some("article"));
+        assert_eq!(first_class("\\documentclass{tulthesis}\n\\documentclass{article}"), Some("tulthesis"));
+        assert_eq!(first_class("text"), None);
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("lab-templ-{}", std::process::id()));
+        fs::create_dir_all(dir.join(".tulwriter")).unwrap();
+        let setup = |template: &str, main: &str| fs::write(dir.join(".tulwriter/project.json"), format!("{{\"main\":\"{main}\",\"template\":\"{template}\"}}")).unwrap();
+        fs::write(dir.join("semestralni-prace.tex"), "\\documentclass[a4paper]{article}\n\\usepackage{tul-semestralni}\n\\begin{document}\n\\section{Úvod}\nText.\n\\end{document}\n").unwrap();
+        setup("tul-semester", "semestralni-prace.tex");
+        assert!(paper_main(&dir, "semestralni-prace.tex"));
+        // Not the main file of project.json, another template, or no project file: no.
+        setup("tul-semester", "main.tex");
+        assert!(!paper_main(&dir, "semestralni-prace.tex"));
+        setup("tul-presentation", "semestralni-prace.tex");
+        assert!(!paper_main(&dir, "semestralni-prace.tex"));
+        setup("blank", "semestralni-prace.tex");
+        assert!(paper_main(&dir, "semestralni-prace.tex"));
+        fs::write(dir.join("semestralni-prace.tex"), "\\documentclass{report}\n").unwrap();
+        assert!(!paper_main(&dir, "semestralni-prace.tex"), "only article");
+        fs::remove_file(dir.join(".tulwriter/project.json")).unwrap();
+        fs::write(dir.join("semestralni-prace.tex"), "\\documentclass{article}\n").unwrap();
+        assert!(!paper_main(&dir, "semestralni-prace.tex"), "an article without the wizard's project file");
+        fs::remove_dir_all(&dir).unwrap();
     }
     // WORD-MAIN-001
     #[test]

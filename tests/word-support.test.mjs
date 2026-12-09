@@ -7,7 +7,7 @@ test('each refusal code has its own explanation; other errors stay as they are',
   const semester = wordRefusal('WORD_UNSUPPORTED:template:tul-semester');
   assert.equal(semester.kind, 'template');
   assert.match(semester.title, /^Semestrální práce TUL se zatím píše jen v LaTeX režimu$/u);
-  assert.match(semester.text, /jen Závěrečnou práci TUL/u);
+  assert.match(semester.text, /Semestrální práci a Prázdný dokument/u);
   assert.match(wordRefusal('Error: WORD_UNSUPPORTED:template:neco-noveho').title, /^Tato šablona/u);
   assert.equal(wordRefusal('WORD_UNSUPPORTED:outside').kind, 'outside');
   assert.match(wordRefusal('WORD_UNSUPPORTED:outside').text, /složce dokumentů Labu/u);
@@ -16,5 +16,6 @@ test('each refusal code has its own explanation; other errors stay as they are',
   for (const other of ['Konflikt: zdroj se změnil na disku.', 'WORD_UNSUPPORTED:template:<b>', 'x WORD_UNSUPPORTED:other', ''])
     assert.equal(wordRefusal(other), null, other);
   for (const kind of ['template:blank', 'outside', 'other']) assert.match(wordRefusal('WORD_UNSUPPORTED:' + kind).short, /^Jen LaTeX: /u);
-  assert.ok(wordTemplate('tul-thesis') && !wordTemplate('tul-semester') && !wordTemplate('blank'));
+  assert.ok(wordTemplate('tul-thesis') && wordTemplate('tul-semester') && wordTemplate('blank'));
+  assert.ok(!wordTemplate('tul-presentation') && !wordTemplate('tul-poster'));
 });

@@ -156,7 +156,7 @@ ${semesterFields}
     field("#workspace-directory").textContent = settings.documentsDir;
     field("#workspace-template-detail").textContent = starters.find(s => s.id === select.value)?.detail ?? "";
     // WORD-HINT-001: whether the new work can be written in Word mode, said before it is made.
-    field("#workspace-template-word").textContent = wordTemplate(select.value) ? "Lze psát v režimu Word i LaTeX." : "Píše se v LaTeX režimu. Word režim zatím umí jen Závěrečnou práci TUL.";
+    field("#workspace-template-word").textContent = wordTemplate(select.value) ? "Lze psát v režimu Word i LaTeX." : "Píše se v LaTeX režimu. Word režim zatím neumí prezentaci a poster.";
     field("#workspace-template-word").classList.toggle("yes", wordTemplate(select.value));
     const destination = `${settings.documentsDir.replace(/[\\/]+$/, "")}${settings.documentsDir.includes("\\") ? "\\" : "/"}${folderName || "název dokumentu"}`;
     field("#workspace-destination").textContent = create ? destination : settings.documentsDir;
@@ -214,9 +214,9 @@ ${semesterFields}
       await openProject(createdPath!, { requireMain: true });
       busy = false;
       dialog.close();
-      // A new thesis opens straight in Word mode (when the host allows it); other templates stay in LaTeX mode.
+      document.querySelector<HTMLElement>("#editor .cm-content[contenteditable=true]")?.focus();
+      // A new document of a Word template opens straight in Word mode (when the host allows it); others stay in LaTeX mode.
       if (wordTemplate(select.value)) document.dispatchEvent(new CustomEvent("lab-open-word", { detail: createdPath }));
-      else document.querySelector<HTMLElement>("#editor .cm-content[contenteditable=true]")?.focus();
     } catch (openError) {
       busy = false;
       error.textContent = `Dokument je vytvořený ve složce ${createdPath}. Otevření se nepodařilo: ${String(openError)} Můžete jej zkusit otevřít znovu; nový dokument se už nevytváří.`;

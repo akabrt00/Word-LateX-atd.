@@ -128,6 +128,10 @@ fn unpack(bytes: &[u8], target: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The main file of a blank document. WORD-TEMPL-001a: T1 fonts, Latin Modern and Czech babel (all in the bundled
+/// TeX), so Czech letters are hyphenated and searchable in the PDF from the first compile.
+const BLANK_MAIN: &str = "\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}\n\\usepackage[czech]{babel}\n\n\\begin{document}\nMůj nový dokument.\n\\end{document}\n";
+
 #[cfg(test)]
 pub(crate) fn create_starter(parent: &Path, name: &str, template_id: &str) -> Result<PathBuf, String> {
     create_starter_with_details(parent, name, template_id, None)
@@ -164,7 +168,7 @@ fn create_starter_with_metadata(parent: &Path, name: &str, template_id: &str, de
     std::fs::create_dir(&target).map_err(|e| format!("Nelze založit {name}. Složka už existuje nebo není zapisovatelná: {e}"))?;
     let result = (|| {
         if let Some(bytes) = starter.archive { unpack(bytes, &target)?; }
-        else { std::fs::write(target.join("main.tex"), "\\documentclass{article}\n\\begin{document}\nMuj novy dokument.\n\\end{document}\n").map_err(|e| e.to_string())?; }
+        else { std::fs::write(target.join("main.tex"), BLANK_MAIN).map_err(|e| e.to_string())?; }
         for (path, content) in personalized { std::fs::write(target.join(path), content).map_err(|e| e.to_string())?; }
         let build = ProjectBuild { main: starter.main.into(), engine: starter.engine.into(), bibliography: starter.bibliography.map(String::from), template: starter.id.into() };
         std::fs::create_dir(target.join(".tulwriter")).map_err(|e| e.to_string())?;
@@ -207,6 +211,9 @@ mod tests {
         }
         assert!(!parent.exists());
         let project = create_starter(&parent, "Moje práce", "blank").unwrap();
+        // WORD-TEMPL-001a: Czech letters, hyphenation and searchable text in the PDF from the first compile.
+        let blank = std::fs::read_to_string(project.join("main.tex")).unwrap();
+        assert!(blank.starts_with("\\documentclass[a4paper,12pt]{article}\n") && blank.contains("\\usepackage[czech]{babel}") && blank.contains("Můj nový dokument."), "{blank}");
         std::fs::write(project.join("main.tex"), "user work").unwrap();
         assert!(create_starter(&parent, "Moje práce", "tul-semester").is_err());
         assert_eq!(std::fs::read_to_string(project.join("main.tex")).unwrap(), "user work");

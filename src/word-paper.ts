@@ -1014,8 +1014,8 @@ export function paperLook(block: PaperBlock): { kind: "hidden" | "title" | "lock
   const body = uncomment(block.text).trim(), env = /^\\begin\{([^{}]+)\}/u.exec(body)?.[1] ?? "";
   if (!body) return { kind: "hidden", label: "", text: "" };
   const text = plainText(body).slice(0, 400);
-  const named: [RegExp, string][] = [[/^\\ThesisStart\{[^{}]*\.pdf\}/u, "Zadání a prohlášení z PDF"], [/^\\ThesisStart/u, "Titulní list a prohlášení (vytváří šablona)"], [/^\\tableofcontents/u, "Obsah"], [/^\\listoffigures/u, "Seznam obrázků"],
-    [/^\\listoftables/u, "Seznam tabulek"], [/^\\printbibliography|^\\bibliography\{/u, "Seznam literatury"], [/\\printindex/u, "Rejstřík"],
+  const named: [RegExp, string][] = [[/^\\ThesisStart\{[^{}]*\.pdf\}/u, "Zadání a prohlášení z PDF"], [/^\\ThesisStart/u, "Titulní list a prohlášení (vytváří šablona)"], [/^\\TitulniStrana\b/u, "Titulní strana (vytváří šablona)"], [/^\\tableofcontents/u, "Obsah"], [/^\\listoffigures/u, "Seznam obrázků"],
+    [/^\\listoftables/u, "Seznam tabulek"], [/^\\printbibliography|^(?:\\bibliographystyle\{[^{}]*\}\s*)?\\bibliography\{/u, "Seznam literatury"], [/\\printindex/u, "Rejstřík"],
     [/^(?:\\(?:newpage|clearpage|cleardoublepage|pagebreak)\s*)+$/u, "Konec stránky"], [/^\\vspace\*?\{[^{}]*\}$/u, "Mezera"],
     [/^\\(?:input|include|subfile)\{/u, "Text je v jiném souboru: " + (/\{([^{}]*)\}/u.exec(body)?.[1] ?? "")],
     // WORD-UNLOCK-001: names for what an author often has between the paragraphs.

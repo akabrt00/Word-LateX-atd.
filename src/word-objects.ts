@@ -66,6 +66,9 @@ export const MATH_DENIED = new Set(["input", "include", "write", "immediate", "o
   "par", "item", "chapter", "section", "subsection", "subsubsection", "label", "ref", "eqref", "cite", "loop", "expandafter"]);
 
 /** Maths body: commands are \letters or \ with one of { } | , ; : ! (space); braces balanced; no $ % # & ~ ^^. */
+/** What MathLive writes, in commands every template knows (mathtools' \mleft and \mright are not loaded everywhere). */
+export const fromVisual = (tex: string) => tex.replace(/\\mleft(?![A-Za-z])/gu, "\\left").replace(/\\mright(?![A-Za-z])/gu, "\\right").trim();
+
 export function mathOk(tex: string): boolean {
   if (!tex.trim() || tex.length > MAX_MATH || CONTROL.test(tex) || tex.includes("^^")) return false;
   let depth = 0;

@@ -72,7 +72,12 @@ export async function openProject(path: string, { requireMain = false } = {}) {
   showWelcome(false);
 
   // Prefer a file that declares \documentclass as the compile root.
-  setMainFile(files.includes("main.tex") ? "main.tex" : await findPaper(path, files));
+  // WORD-TEMPL-001a: the main file the wizard wrote into .tulwriter/project.json comes first (a semester work has a
+  // tulthesis manual in podklady/, which the guess below would take).
+  const declared = await invoke<string>("read_file", { root: path, rel: ".tulwriter/project.json" })
+    .then(text => { const main = JSON.parse(text)?.main; return typeof main === "string" && files.includes(main) ? main : null; })
+    .catch(() => null);
+  setMainFile(declared ?? (files.includes("main.tex") ? "main.tex" : await findPaper(path, files)));
   await loadSettings(); // before the file list is drawn: it holds the saved file order
   // Back to where this project was left; a project opened for the first time starts on its paper.
   const hasPaper = files.some((f) => f.endsWith(".tex"));

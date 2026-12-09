@@ -48,7 +48,7 @@ try {
     check(!field("workspace-name").checkValidity() && settingsWrites === beforeInvalid && calls.length === 0 && field("semester-details").hidden, `Invalid folder name is rejected before metadata or settings writes: ${JSON.stringify(name)}`);
   }
   set("workspace-name", "  Moje práce  "); choose("blank");
-  check(/LaTeX režimu.*jen Závěrečnou práci TUL/u.test(field("workspace-template-word").textContent) && !field("workspace-template-word").classList.contains("yes"), "WORD-HINT-001: a template without Word mode says so in the wizard");
+  check(field("workspace-template-word").classList.contains("yes"), "WORD-TEMPL-001a: the blank document can be written in Word mode");
   check(field("workspace-destination").textContent.endsWith("\\Moje práce"), "Destination previews the normalized folder name");
   await submit();
   check(calls.at(-1).name === "Moje práce", "Surrounding whitespace is removed before folder creation");

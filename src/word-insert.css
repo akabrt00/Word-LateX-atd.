@@ -107,3 +107,11 @@ sup.lab-fn:hover{background:#efeaff;border-radius:3px}
 .lab-foreign-table td.lab-cell-locked:focus{outline:2px solid #d6d4e2;outline-offset:-2px}
 /* Row numbers of align and gather from a compile of an older text: dotted like the other old numbers. */
 .lab-eq-rows[data-rows-state=old] .katex-tag .mord.text{color:#73737d;border-bottom:2px dotted #b58a00}
+
+/* ACADEMIC-001: the formula written as on paper (MathLive) */
+.wi-visual{min-height:52px;display:flex;align-items:center;width:100%;min-width:0}
+.wi-visual math-field{flex:1;display:block;width:100%;box-sizing:border-box;min-height:48px;font-size:22px;border:1px solid #c9c4e8;border-radius:6px;padding:6px 10px;background:#fff;--caret-color:#5b3fa8;--selection-background-color:#e4defa}
+.wi-visual math-field:focus-within{outline:2px solid #6d4fc2;outline-offset:1px}
+.wi-visual-hint{margin:2px 0 8px}
+/* The symbol keyboard and the menu would open behind the modal dialog; the palette below offers the symbols. */
+.wi-visual math-field::part(virtual-keyboard-toggle),.wi-visual math-field::part(menu-toggle){display:none}

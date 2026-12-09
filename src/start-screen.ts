@@ -30,10 +30,10 @@ const LOOKS: Record<string, string> = {
 };
 export const START_CARDS = [
   { id: "tul-thesis", name: "Závěrečná práce", detail: "Bakalářská nebo diplomová", look: "thesis", word: true },
-  { id: "tul-semester", name: "Semestrální práce", detail: "Titulní strana, kapitoly, literatura", look: "semester", word: false },
+  { id: "tul-semester", name: "Semestrální práce", detail: "Titulní strana, kapitoly, literatura", look: "semester", word: true },
   { id: "tul-presentation", name: "Prezentace", detail: "Snímky 16 : 9", look: "slides", word: false },
   { id: "tul-poster", name: "Poster", detail: "A1 na výšku · ve vývoji", look: "poster", word: false },
-  { id: "blank", name: "Prázdný dokument", detail: "Bez univerzitní šablony", look: "blank", word: false },
+  { id: "blank", name: "Prázdný dokument", detail: "Bez univerzitní šablony", look: "blank", word: true },
 ] as const;
 
 function renderCards() {

@@ -5,9 +5,10 @@ import katex from "katex";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { wordSchema } from "./word-syntax";
+import { loadMathLive } from "./equation";
 import type { AtomEdit, WordBlock } from "./word-edit";
 import {
-  encodeObject, mathOk as defaultMathOk, newTable, MAX_COLUMNS, MAX_ROWS, WIDTHS,
+  encodeObject, fromVisual, mathOk as defaultMathOk, newTable, MAX_COLUMNS, MAX_ROWS, WIDTHS,
   type Align, type EquationObject, type FigureObject, type Placement, type TableObject, type Width, type WordObject,
 } from "./word-objects";
 import { alignHere, boldAt, cellAlignAt, insertColumn, insertRow, mergeRight, removeColumn, removeRow, spanAt, splitCell, startOf, toggleBold, toggleHeader } from "./word-table";
@@ -121,20 +122,55 @@ export function equationDialog(initial: { tex: string; kind: "numbered" | "displ
     if (!mathOk(tex)) { preview.textContent = "Tento zápis Lab nepřijme (nepovolený příkaz, $, % nebo neuzavřená závorka)."; return; }
     preview.innerHTML = katex.renderToString(shown(tex), { throwOnError: false, displayMode: kind.get() !== "inline" });
   };
-  input.oninput = draw;
+  // ACADEMIC-001: the formula drawn as on paper (MathLive, MIT, already used by LaTeX mode). The LaTeX box stays below
+  // and is the value saved. Only a change in the visual box rewrites it, so an untouched formula keeps its bytes.
+  // A formula of the author (own rules: rows, inner environments) stays in the LaTeX box only.
+  const visual = el("div", { className: "wi-visual", id: "wi-visual" });
+  let field: (HTMLElement & { getValue(f: string): string; setValue(v: string, o?: object): void; insert(v: string, o?: object): boolean; executeCommand(c: string): boolean }) | null = null;
+  let lastVisual = !own;
+  const fromField = () => { if (field) { input.value = fromVisual(field.getValue("latex-expanded")); draw(); } };
+  input.oninput = () => { lastVisual = false; field?.setValue(input.value, { silenceNotifications: true }); draw(); };
+  palette.addEventListener("click", event => {
+    if (!field || !lastVisual || !(event.target as HTMLElement).closest("button")) return;
+    event.stopImmediatePropagation();
+    const tex = (event.target as HTMLElement).closest("button")!.title.replace(/\{\}/gu, "{#?}").replace(String.raw`\frac{a}{b}`, String.raw`\frac{#?}{#?}`);
+    field.insert(tex, { selectionMode: "placeholder", focus: true });
+    fromField();
+  }, true);
   kind.box.addEventListener("change", draw);
   const del = remove ? button("Odstranit", { className: "wi-danger" }) : undefined;
-  const body = el("div", {}, row("Napište", input), palette, el("div", { className: "wi-sub", textContent: "Náhled" }), preview,
-    ...(kinds.length > 1 ? [row("Typ", kind.box)] : []));
-  const { close } = modal("∑ " + (initial.tex ? "Upravit rovnici" : "Vložit rovnici"), body, initial.tex ? "Uložit" : "Vložit", () => {
+  const hint = el("p", { className: "wi-sub wi-visual-hint", textContent: "Pište jako na papíře: / udělá zlomek, ^ a _ horní a dolní index, \\ začne příkaz (\\alpha, \\sum). Tab skočí do dalšího políčka." });
+  const body = el("div", {}, ...(own ? [] : [row("Napište", visual), hint]), row(own ? "Napište" : "Zápis LaTeX", input), palette,
+    el("div", { className: "wi-sub", textContent: "Náhled" }), preview, ...(kinds.length > 1 ? [row("Typ", kind.box)] : []));
+  const { close, dialog: box } = modal("∑ " + (initial.tex ? "Upravit rovnici" : "Vložit rovnici"), body, initial.tex ? "Uložit" : "Vložit", () => {
     const tex = input.value.trim();
+    if (/\\placeholder\b/u.test(tex)) return "Ve vzorci zůstalo prázdné políčko. Doplňte ho, nebo ho smažte.";
     if (!mathOk(tex)) return "Vzorec obsahuje nepovolený zápis, $, % nebo neuzavřenou závorku.";
     done(tex, kind.get());
     return null;
   }, del);
   if (del) del.onclick = () => { close(); remove!(); };
   draw();
+  if (own) { input.focus(); return; }
   input.focus();
+  visual.textContent = "Načítám editor vzorců…";
+  loadMathLive().then(ml => {
+    if (!box.isConnected) return;
+    const mf = new ml.MathfieldElement();
+    mf.id = "wi-visual-field";
+    mf.setAttribute("aria-label", "Rovnice, psaní jako na papíře");
+    mf.smartFence = true;
+    mf.mathVirtualKeyboardPolicy = "manual";
+    mf.value = input.value;
+    mf.addEventListener("input", () => { lastVisual = true; fromField(); });
+    mf.addEventListener("focus", () => { lastVisual = true; });
+    visual.replaceChildren(mf);
+    // Popovers and the menu live outside the modal dialog and would stay hidden behind it (set once it is in the page).
+    try { mf.popoverPolicy = "off"; mf.menuItems = []; } catch (error) { console.warn("MathLive options", error); }
+    field = mf as unknown as typeof field;
+    mf.focus();
+    mf.executeCommand("moveToMathfieldEnd");
+  }).catch(error => { console.error("MathLive", error); visual.textContent = "Editor vzorců se nenačetl. Pište do pole Zápis LaTeX."; });
 }
 
 /** Footnote dialog: plain text, no formats. */

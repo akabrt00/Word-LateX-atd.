@@ -157,6 +157,10 @@ export function tourOnFirstProject() {
   if (timer !== null) clearTimeout(timer);
   timer = window.setTimeout(() => {
     timer = null;
-    if (root === project && !document.querySelector("dialog[open]")) startTour();
+    // The tour shows the LaTeX workspace; in Word or Hybrid mode its buttons are hidden, so it waits for the next project.
+    if (root === project && !document.querySelector("dialog[open]") && !inLabMode()) startTour();
   }, 700);
 }
+const inLabMode = () => { const mode = document.documentElement.dataset.labMode; return !!mode && mode !== "latex"; };
+// Leaving the LaTeX workspace closes the tour without marking it seen (8. 12. 2026: it covered the Word mode).
+document.addEventListener("lab-mode", event => { if ((event as CustomEvent<string>).detail !== "latex") closeTour(); });
