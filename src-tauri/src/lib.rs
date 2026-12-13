@@ -461,7 +461,14 @@ struct CompileResult {
 }
 
 fn has(bin: &str) -> bool {
-    tool_command(bin).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+    // COMPILE-002: a tool that answered once stays known until the app closes (`biber --version` alone takes over a second).
+    // A missing one is asked again, so installing it while the app runs is noticed.
+    static KNOWN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    if known.lock().is_ok_and(|k| k.contains(bin)) { return true; }
+    let ok = tool_command(bin).arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    if ok { if let Ok(mut k) = known.lock() { k.insert(bin.to_string()); } }
+    ok
 }
 
 /// The LaTeX that came with the program is used before anything else on the computer.
@@ -617,7 +624,6 @@ fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<
     let bibliography = configured.as_ref().filter(|build| build.main == input).and_then(|build| build.bibliography.as_deref());
     if success {
         if let Some(tool) = bibliography {
-            if !has(tool) { return Err(format!("Šablona potřebuje {tool} pro zpracování literatury. Nainstalujte jej v MiKTeXu nebo TeX Live.")); }
             let stem = Path::new(input).file_stem().ok_or("Chybí název hlavního souboru")?.to_string_lossy();
             let inputs = compile_run::bib_inputs(root_dir, &out_dir, &stem, tool, SKIP_DIRS);
             let stamp = compile_run::bib_stamp(&out_dir, &stem);
@@ -625,6 +631,7 @@ fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<
                 // The same citations and .bib files would give the same .bbl.
                 log.push_str(&format!("\n--- {tool}: citace i soubory .bib beze změny, nespouštěno ---\n"));
             } else {
+                if !has(tool) { return Err(format!("Šablona potřebuje {tool} pro zpracování literatury. Nainstalujte jej v MiKTeXu nebo TeX Live.")); }
                 let _ = std::fs::remove_file(&stamp);
                 let mut bib = tool_command(tool);
                 if let Some(temp) = bundled_tex::temp() { bib.env("TEMP", temp).env("TMP", temp); }

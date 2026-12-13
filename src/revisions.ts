@@ -29,6 +29,8 @@ async function compare(base: { git?: string; history?: number }, label: string) 
     $("pdf-diff-text").textContent = `Změny od verze ${label}: nový text modře, smazaný červeně.`;
     $("pdf-diff").hidden = false;
     setStatus("");
+    // Word mode has no PDF beside the page: the marked-up PDF opens over the window, like after ▶ Kompilovat.
+    document.dispatchEvent(new CustomEvent("word-show-pdf", { detail: "změny proti dřívější verzi" }));
   } catch (e) {
     const text = String(e);
     if (text.includes("Překlad byl zastaven")) { setStatus("Porovnání verzí bylo zastaveno.", ""); return; }
@@ -62,6 +64,7 @@ export async function compareWithVersion() {
 
 $("pdf-diff-back").addEventListener("click", () => {
   $("pdf-diff").hidden = true;
+  document.dispatchEvent(new CustomEvent("word-hide-pdf"));
   renderPdf(paperPdf()).catch(() => setStatus("Práci znovu zobrazíte po překladu."));
 });
 

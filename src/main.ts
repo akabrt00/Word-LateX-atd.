@@ -536,6 +536,8 @@ $("setting-snippets").addEventListener("click", openSnippetEditor);
 $("tab-assistant").onclick = () => showSidebar("assistant");
 $("sb-track").onclick = () => toggleTracking();
 // WORD-REV-002: the "Sledovat změny" switch of Word mode (it prepares the author itself) sets the same project setting.
+// WORD-DIFF-001: "Porovnat s verzí" on the Revize tab of Word mode.
+document.addEventListener("lab-compare", () => { if (root && mainFile) void compareWithVersion(); });
 document.addEventListener("word-track", (event) => {
   const on = (event as CustomEvent<boolean>).detail === true;
   updateSettings({ trackChanges: on });

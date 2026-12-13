@@ -47,7 +47,7 @@ export function initWordCompile(): void {
   let waiting = false;
 
   const isOpen = () => root.dataset.wordView === "pdf";
-  function open() {
+  function open(what = "hotové PDF") {
     if (!isOpen()) {
       lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       document.dispatchEvent(new CustomEvent("word-view", { detail: true })); // remember caret + scroll
@@ -55,7 +55,7 @@ export function initWordCompile(): void {
       bar.hidden = false;
     }
     title.innerHTML = "";
-    title.append(Object.assign(document.createElement("strong"), { textContent: docTitle() }), " — hotové PDF");
+    title.append(Object.assign(document.createElement("strong"), { textContent: docTitle() }), " — " + what);
     back.focus({ preventScroll: true });
     // The pane was display:none while writing; redraw the pages at the full-window width.
     rerenderPdfSoon();
@@ -118,4 +118,7 @@ export function initWordCompile(): void {
   }, true);
   document.addEventListener("lab-mode", e => { if ((e as CustomEvent<string>).detail !== "word") close(); });
   document.addEventListener("word-compile", compile);
+  // WORD-DIFF-001: an already rendered PDF (the comparison of versions), without a new compile.
+  document.addEventListener("word-show-pdf", e => { if (root.dataset.labMode === "word") { open((e as CustomEvent<string>).detail); state.textContent = ""; delete state.dataset.state; } });
+  document.addEventListener("word-hide-pdf", close);
 }

@@ -75,6 +75,8 @@ export function initHybridModes() {
   const split=document.querySelector<HTMLInputElement>("#ux-split")!;
   split.oninput=()=>{layout.style.setProperty("--ux-source",split.value+"%");view.requestMeasure();};
   button("ux-preview").onclick=()=>togglePane("preview");
+  // WORD-DIFF-001: main.ts offers the versions; the marked-up PDF then opens over the window (word-compile.ts).
+  button("wv-compare").onclick=()=>document.dispatchEvent(new CustomEvent("lab-compare"));
   const exportPdf=button("pdf-download");
   button("ux-export").onclick=()=>exportPdf.click();
   function actions(){

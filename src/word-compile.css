@@ -54,3 +54,7 @@
 
 /* Like a print preview: pages stay a readable size and are centred instead of filling a wide window. */
 :root[data-lab-mode=word][data-word-view=pdf] #pdf-scroll { width: min(100%, 960px); margin: 0 auto; }
+
+/* WORD-DIFF-001: the comparison bar over the dark PDF background stays readable. */
+:root[data-lab-mode=word][data-word-view=pdf] #pdf-diff { background: #eceaf6; color: #2b2840; font-size: 13px; }
+:root[data-lab-mode=word][data-word-view=pdf] #pdf-diff .btn { background: var(--ws-accent, #4b3a9c); color: #fff; border: 0; font-weight: 700; }
