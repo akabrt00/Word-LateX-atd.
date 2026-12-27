@@ -1,6 +1,7 @@
 // WORD-SHELL-001: Word-style window chrome (title bar + status bar) shown only in "Word" mode.
 // Everything here proxies existing controls; no editing logic lives in this file.
 import "./word-chrome.css";
+import { spellLabel, type SpellState } from "./word-spell-edit";
 
 type Slot = { el: HTMLElement; parent: Node; next: Node | null };
 
@@ -69,6 +70,7 @@ export function initWordChrome(): void {
   ];
   for (const [proxy, targetId] of proxies) {
     const target = byId<HTMLButtonElement>(targetId);
+    proxy.onmousedown = e => e.preventDefault(); // the caret stays in the text
     proxy.onclick = () => byId<HTMLButtonElement>(targetId)?.click();
     if (target) {
       const sync = () => { proxy.disabled = target.disabled; };
@@ -126,6 +128,15 @@ export function initWordChrome(): void {
   status.id = "ws-status";
   const words = span("ws-words", "Počet slov: 0");
   const lang = span("ws-lang", "Čeština");
+  // WORD-SPELL-001: the language item says whether the text is really spell checked (word-spell-ui.ts).
+  const showSpell = (state: SpellState) => {
+    const { text, title } = spellLabel(state);
+    lang.textContent = text;
+    lang.title = title;
+    lang.dataset.spell = state;
+  };
+  showSpell("unknown");
+  document.addEventListener("word-spell", (e) => showSpell((e as CustomEvent<SpellState>).detail));
   const pdfState = span("ws-pdf-state");
   // WORD-NUM-001: whether the numbers on the page are the template's numbers of this very text.
   const numbers = span("ws-numbers");
@@ -198,11 +209,21 @@ export function initWordChrome(): void {
 
   // Word count over the editable projection text; nested matches are counted once.
   const textSel = ".lab-structural, .lab-word-text, .lab-word-heading";
+  // One key changes one block; the words of the others were counted before.
+  const counted = new WeakMap<HTMLElement, { text: string; n: number }>();
+  const wordsIn = (el: HTMLElement) => {
+    const text = el.textContent ?? "", known = counted.get(el);
+    if (known?.text === text) return known.n;
+    let n = 0;
+    for (const token of text.split(/\s+/u)) if (/[\p{L}\p{N}]/u.test(token)) n++;
+    counted.set(el, { text, n });
+    return n;
+  };
   const updateWords = () => {
     let n = 0;
     for (const el of blocks?.querySelectorAll<HTMLElement>(textSel) ?? []) {
       if (el.parentElement?.closest(textSel)) continue;
-      for (const token of (el.textContent ?? "").split(/\s+/u)) if (/[\p{L}\p{N}]/u.test(token)) n++;
+      n += wordsIn(el);
     }
     words.textContent = `Počet slov: ${n}`;
   };
@@ -212,9 +233,9 @@ export function initWordChrome(): void {
   const freshness = byId("pdf-freshness");
   const updatePdfState = () => {
     const s = freshness?.dataset.state;
-    pdfState.textContent = s === "current" ? "Aktuální PDF" : s === "stale" ? "Zastaralé PDF" : "PDF zatím nevzniklo";
+    pdfState.textContent = s === "current" ? "Aktuální PDF" : s === "stale" ? "Zastaralé PDF" : freshness?.hasAttribute("data-found") ? "PDF z\u00a0dřívějška" : "PDF zatím nevzniklo";
   };
-  if (freshness) new MutationObserver(updatePdfState).observe(freshness, { attributes: true, attributeFilter: ["data-state"] });
+  if (freshness) new MutationObserver(updatePdfState).observe(freshness, { attributes: true, attributeFilter: ["data-state", "data-found"] });
 
   const statusText = byId("status-text");
   const updateMessage = () => { message.textContent = statusText?.textContent?.trim() ?? ""; };

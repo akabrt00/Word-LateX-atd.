@@ -1,6 +1,8 @@
 import { Fragment, Slice, type Node } from "prosemirror-model";
-import { MAX_MARKS, wordSchema } from "./word-syntax.ts";
-import { MAX_DEPTH, isList, rebuild, type Unit } from "./word-lists.ts";
+import { isReviewMark, MAX_MARKS, wordSchema } from "./word-syntax.ts";
+import { MAX_DEPTH, flatten, isList, rebuild, type Unit } from "./word-lists.ts";
+import { headingProblem } from "./word-structure.ts";
+import { reviewAtom } from "./word-review.ts";
 
 /** The part of a DOM node that the converter reads; a parsed document from DOMParser satisfies it. */
 export type DomLike = {
@@ -60,6 +62,9 @@ export function richPaste(root:DomLike):RichPaste|null {
     if(SKIP.has(tag)||tag.includes(":")&&tag!=="O:P")return;
     const attr=(name:string)=>node.getAttribute?.(name)??"";
     if(/(?:^| )lab-(?:raw|fn|math|ref|cite)(?: |$)/u.test(attr("class")))simplified.add("citace, odkazy, vzorce a štítky jako prostý text");
+    const review=/(?:^| )lab-rev(?: |$)/u.test(attr("class"));
+    if(review)simplified.add("komentáře a sledované změny jako prostý text");
+    if(/(?:^| )lab-labelled(?: |$)/u.test(attr("class")))simplified.add("popisky položek seznamu");
     const inline=attr("style");
     if(css(inline,"display")==="none"||css(inline,"mso-hide")==="all"||css(inline,"visibility")==="hidden")return;
     if(tag==="IMG"){simplified.add("obrázky");return;}
@@ -80,7 +85,7 @@ export function richPaste(root:DomLike):RichPaste|null {
     const slant=css(inline,"font-style");
     if(slant)next.italic=slant==="italic"||slant==="oblique"?true:slant==="normal"?false:next.italic;
     // Formats of the Home tab: Word writes them as inline CSS, web pages mostly as tags.
-    if(tag==="U"||tag==="INS")next.underline=true;
+    if(tag==="U"||tag==="INS"&&!review)next.underline=true;
     const decoration=css(inline,"text-decoration")??css(inline,"text-decoration-line");
     if(decoration)next.underline=decoration.includes("underline")?true:decoration==="none"?false:next.underline;
     if(css(inline,"text-underline")==="single")next.underline=true;
@@ -207,6 +212,59 @@ export function richSlice(blocks:Node[]) {
     return new Slice(Fragment.from(wordSchema.nodes.paragraph.create(null,blocks[0].content)),1,1);
   const open=(node:Node)=>node.type===wordSchema.nodes.paragraph?1:0;
   return new Slice(Fragment.fromArray(blocks),open(blocks[0]),open(blocks[blocks.length-1]));
+}
+
+/** One pasted paragraph is a part of a sentence: the space at its edge, which HTML gives up, is in the plain text. */
+export function keepEdgeSpaces(block:Node,plain:string):Node {
+  const nodes:Node[]=[];block.forEach(n=>{nodes.push(n);});
+  if(!nodes.length)return block;
+  if(/^[ \t]/u.test(plain))nodes.unshift(wordSchema.text(" ",nodes[0].marks));
+  if(/[ \t]$/u.test(plain))nodes.push(wordSchema.text(" ",nodes[nodes.length-1].marks));
+  return block.type.create(block.attrs,nodes);
+}
+
+/**
+ * What was copied in this editor, ready to be pasted exactly: with its comments, tracked changes, item labels and
+ * spaces, which HTML cannot carry. Lists and headings are closed like in richSlice, so they keep their kind.
+ */
+export function ownSlice(slice:Slice):Slice {
+  let {content,openStart,openEnd}=slice;
+  if(content.firstChild?.isInline)return new Slice(Fragment.from(wordSchema.nodes.paragraph.create(null,content)),1,1);
+  // A selection inside one item is its text, not a list.
+  while(openStart>2&&openEnd>2&&content.childCount===1&&isList(content.firstChild)&&content.firstChild!.childCount===1&&content.firstChild!.firstChild!.childCount===1){
+    content=content.firstChild!.firstChild!.content;openStart-=2;openEnd-=2;
+  }
+  return content.size?richSlice(rebuild(flatten(content))):Slice.empty;
+}
+/** A copy must not define a label again: labels that the paper still has are left out, those of a cut text stay. */
+export function withoutLabels(slice:Slice,exists:(id:string)=>boolean):Slice {
+  const again=(source:string)=>{const id=/^\s*\\label\{([^{}]+)\}$/u.exec(source)?.[1];return !!id&&exists(id);};
+  const clean=(content:Fragment):Fragment=>{
+    const out:Node[]=[];
+    content.forEach(node=>{
+      if(node.type===wordSchema.nodes.raw&&again(node.attrs.source))return;
+      const {label,tail}=node.attrs;
+      const attrs=node.type!==wordSchema.nodes.heading?node.attrs:
+        {...node.attrs,label:label&&exists(label)?null:label,tail:tail&&again(tail)?"":tail};
+      out.push(node.isLeaf?node:node.type.create(attrs,clean(node.content),node.marks));
+    });
+    return Fragment.from(out);
+  };
+  return new Slice(clean(slice.content),slice.openStart,slice.openEnd);
+}
+/** The copied text for a heading (without comments; line breaks are spaces), or null when it is more than text. */
+export function headingSlice(slice:Slice):Slice|null {
+  const block=slice.content.firstChild;
+  if(slice.content.childCount!==1||!block?.isTextblock)return null;
+  const nodes:Node[]=[];
+  block.forEach(n=>{
+    // A deletion or a comment is not a part of the title; of a replacement only the new text stays.
+    const review=n.type===wordSchema.nodes.raw?reviewAtom(n.attrs.source):null;
+    if(review){if(review.kind==="replaced"&&review.body.trim())nodes.push(wordSchema.nodes.raw.create({source:review.body}));return;}
+    nodes.push(n.type===wordSchema.nodes.hard_break?wordSchema.text(" "):n.mark(n.marks.filter(m=>!isReviewMark(m))));
+  });
+  const text=wordSchema.nodes.paragraph.create(null,nodes);
+  return headingProblem(text)?null:new Slice(Fragment.from(text),1,1);
 }
 
 /** Heading levels may only be added by a paste, never removed or changed. */

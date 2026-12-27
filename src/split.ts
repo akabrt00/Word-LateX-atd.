@@ -12,7 +12,7 @@ import { readDocument, resolveFileConflict } from "./document-files";
 import type { DocumentSession } from "./document-session";
 import { documentProgress } from "./document-progress";
 import { saveFile } from "./build";
-import { addDraftSource, clearDraft } from "./recovery";
+import { addDraftSource, clearDraft, offerDraft } from "./recovery";
 
 const pane = $("work-side");
 const handle = $("split-handle");
@@ -75,6 +75,29 @@ function clear() {
   body.replaceChildren();
 }
 
+/** Puts the text on disk into the side editor, as saved. Only what differs is replaced, so the cursor and undo stay. */
+function showDisk(editor: EditorView, rel: string, disk: string, session: DocumentSession) {
+  const now = editor.state.doc.toString(), next = disk.replace(/\r\n?/g, "\n");
+  let from = 0, end = 0;
+  while (from < now.length && now[from] === next[from]) from++;
+  while (end < now.length - from && end < next.length - from && now[now.length - 1 - end] === next[next.length - 1 - end]) end++;
+  // Keep the editor's change/save callbacks when replacing its contents.
+  editor.dispatch({ changes: { from, to: now.length - end, insert: next.slice(from, next.length - end) } });
+  documentSession = session;
+  sideDirty = false;
+  documentProgress.saved(rel);
+  renderTitle(rel);
+}
+
+/** The app itself changed `rel` on disk: a side editor holding it shows that and continues from the new revision. */
+export async function reloadSide(rel: string) {
+  if (!root || sideFile !== rel || !sideView) return;
+  const editor = sideView;
+  const snapshot = await readDocument(root, rel);
+  // Typing in the meantime stays; the next save then reports the conflict instead of losing either text.
+  if (sideFile === rel && sideView === editor && !sideDirty) showDisk(editor, rel, snapshot.content, snapshot.session);
+}
+
 export async function saveSide() {
   if (!root || !sideFile || !sideView || !sideDirty) return;
   const session = documentSession;
@@ -88,12 +111,7 @@ export async function saveSide() {
     await resolveFileConflict(error, rel, async () => {
       if (root !== project || sideFile !== rel || sideView !== editor) return;
       const snapshot = await readDocument(project, rel);
-      // Keep the editor's change/save callbacks when replacing its contents.
-      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: snapshot.content } });
-      documentSession = snapshot.session;
-      sideDirty = false;
-      documentProgress.saved(rel);
-      renderTitle(rel);
+      showDisk(editor, rel, snapshot.content, snapshot.session);
     });
     throw new Error(`Uložení ${rel} bylo zastaveno. ${String(error)}`);
   }
@@ -153,12 +171,22 @@ export async function openToSide(rel: string) {
         if (sideFile) documentProgress.changed(sideFile);
         if (sideDirty) return;
         sideDirty = true;
-        renderTitle(rel);
+        renderTitle(sideFile ?? rel); // it may have been renamed since it opened
       },
       onSave: () => { void saveFile(); },
     }),
   });
   renderTitle(rel);
+  // RECOVERY-001: the side file's draft is offered back too.
+  const project = root;
+  void offerDraft(project, rel, text, openedSession.revision, {
+    apply: (content, file) => {
+      if (root !== project || sideFile !== file || !sideView) return false;
+      sideView.dispatch({ changes: { from: 0, to: sideView.state.doc.length, insert: content } });
+      return true;
+    },
+    open: async (file) => { if (root === project) await openToSide(file); },
+  });
   sideView.focus();
   saveSessionSoon();
 }
@@ -182,6 +210,7 @@ export function sideMoved(moved: (rel: string) => string) {
   if (!sideFile) return;
   const previous = sideFile;
   sideFile = moved(sideFile);
+  if (documentSession) documentSession.rel = sideFile; // the next save goes to its new place
   documentProgress.moved(previous, sideFile);
   renderTitle(sideFile);
 }

@@ -4,8 +4,9 @@
 import { ask } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { $, changeListeners, current, localKeys, root, setStatus } from "./core";
+import { view } from "./editor";
 import { diffView } from "./git";
-import { activeEditor, showInSide } from "./split";
+import { activeEditor, showInSide, sideFile, sideView } from "./split";
 
 interface Version { id: number; added: number; removed: number; }
 
@@ -31,10 +32,15 @@ function empty(text: string) {
   panel.replaceChildren(note);
 }
 
+/** The editor holding `rel`, under the name the file has now. */
+function editorOf(rel: string) {
+  const editor = activeEditor();
+  return editor && rel === (editor === view ? current : editor === sideView ? sideFile : null) ? editor : null;
+}
+
 /** The open file's text as it is in the editor now, unsaved edits included. */
 function currentText(rel: string): string | null {
-  const editor = activeEditor();
-  return editor && editor.dom.dataset.path === rel ? editor.state.doc.toString() : null;
+  return editorOf(rel)?.state.doc.toString() ?? null;
 }
 
 async function showChanges(rel: string, version: Version) {
@@ -58,13 +64,21 @@ async function restore(rel: string, version: Version) {
   if (!sure) return;
   try {
     const text = await invoke<string>("history_read", { root, rel, id: version.id });
-    const editor = activeEditor();
-    if (!editor || editor.dom.dataset.path !== rel) {
+    const editor = editorOf(rel), project = root;
+    if (!editor) {
       setStatus(`Open ${rel} to restore it`, "err");
+      return;
+    }
+    // Kept before anything is replaced; if that fails, nothing is.
+    const replaced = editor.state.doc.toString();
+    await invoke("history_checkpoint", { root, rel, content: replaced });
+    if (root !== project || editorOf(rel) !== editor || editor.state.doc.toString() !== replaced) {
+      setStatus(`${rel} changed in the meantime, so nothing was restored. Try again.`, "err");
       return;
     }
     editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: text }, userEvent: "input" });
     setStatus(`Restored the version from ${time(when)}. Save to keep it.`, "ok");
+    renderHistory();
   } catch (e) {
     setStatus(`Couldn't restore it: ${e}`, "err");
   }

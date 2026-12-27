@@ -59,10 +59,22 @@ let zoom = 1;
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 4;
 
+/** The paper as it was shown before a comparison of versions covered it. */
+let paper: { project: string; rel: string; doc: PDFDocumentProxy; revision: number | null } | null = null;
+/** A PDF is being read and drawn; a resize meanwhile waits for it. */
+let loading = 0;
+let redrawLater = false;
+
+/** WORD-WYSIWYG-001: who else wants the paper that is shown (the sheets of Word mode); null when there is none. Never a comparison. */
+const paperListeners: ((doc: PDFDocumentProxy | null, rel: string) => void)[] = [];
+export function onPaper(listener: (doc: PDFDocumentProxy | null, rel: string) => void) { paperListeners.push(listener); }
+
 /** Back to the empty preview, abandoning any render in flight. */
 export function resetPdf() {
   lastPdf = null;
   pdfDoc = null;
+  paper = null;
+  for (const listener of paperListeners) listener(null, "");
   documentProgress.published(null);
   updatePdfExportButton();
   pdfJob++;
@@ -75,15 +87,37 @@ export function resetPdf() {
   box.replaceChildren(pdfEmpty.cloneNode(true));
 }
 
-export async function renderPdf(rel: string, isCurrent = () => true, sourceRevision: number | null = null) {
+/** Reads `rel` from disk and shows it. True when it was shown; false when a newer render or another project took over. */
+export async function renderPdf(rel: string, isCurrent = () => true, sourceRevision: number | null = null): Promise<boolean> {
   const project = root;
-  if (!project) return;
+  if (!project) return false;
   const job = ++pdfJob;
-  // the banner of a comparison goes as soon as anything else is shown
-  if (!rel.startsWith("build/diff/")) $("pdf-diff").hidden = true;
-  const bytes = await invoke<ArrayBuffer>("read_binary", { root: project, rel });
-  const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes) }).promise;
-  if (job !== pdfJob || root !== project || !isCurrent()) return;
+  loading++;
+  try {
+    // the banner of a comparison goes as soon as anything else is shown
+    if (!rel.startsWith("build/diff/")) $("pdf-diff").hidden = true;
+    const bytes = await invoke<ArrayBuffer>("read_binary", { root: project, rel });
+    const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes) }).promise;
+    const current = () => job === pdfJob && root === project && isCurrent();
+    if (!current()) return false;
+    const frag = await drawPages(doc, current);
+    if (!frag) return false;
+    const comparison = rel.startsWith("build/diff/");
+    if (comparison && pdfDoc && lastPdf && !lastPdf.startsWith("build/diff/")) paper = { project, rel: lastPdf, doc: pdfDoc, revision: documentProgress.pdfRevision };
+    else if (!comparison) paper = null;
+    pdfDoc = doc;
+    lastPdf = rel;
+    documentProgress.published(sourceRevision);
+    if (!comparison) for (const listener of paperListeners) listener(doc, rel);
+    await showPages(frag);
+    return true;
+  } finally {
+    if (--loading === 0 && redrawLater) { redrawLater = false; rerenderPdfSoon(); }
+  }
+}
+
+/** The pages of `doc` at the pane's width, or null when `isCurrent` stops holding meanwhile. */
+async function drawPages(doc: PDFDocumentProxy, isCurrent: () => boolean): Promise<DocumentFragment | null> {
   const frag = document.createDocumentFragment();
   // The page column is `zoom` times the pane wide; past 100% the pane scrolls sideways.
   const width = Math.max(200, scroller.clientWidth * zoom - 48);
@@ -96,7 +130,7 @@ export async function renderPdf(rel: string, isCurrent = () => true, sourceRevis
     canvas.width = vp.width;
     canvas.height = vp.height;
     await page.render({ canvasContext: canvas.getContext("2d")!, viewport: vp }).promise;
-    if (job !== pdfJob || root !== project || !isCurrent()) return; // a newer render or context took over
+    if (!isCurrent()) return null; // a newer render or context took over
     // The wrapper carries the page's size in PDF points, which SyncTeX and search positions use.
     const sheet = document.createElement("div");
     sheet.className = "pdf-page";
@@ -122,15 +156,15 @@ export async function renderPdf(rel: string, isCurrent = () => true, sourceRevis
       container: layer,
       viewport: page.getViewport({ scale: cssScale }),
     }).render();
-    if (job !== pdfJob || root !== project || !isCurrent()) return;
+    if (!isCurrent()) return null;
     frag.appendChild(sheet);
   }
+  return frag;
+}
 
+async function showPages(frag: DocumentFragment) {
   // Keep the reading position across recompiles and zoom changes, as a fraction of the document.
   const at = scroller.scrollHeight > 0 ? scroller.scrollTop / scroller.scrollHeight : 0;
-  pdfDoc = doc;
-  lastPdf = rel;
-  documentProgress.published(sourceRevision);
   updatePdfExportButton();
   box.style.width = zoom === 1 ? "" : `${zoom * 100}%`;
   box.replaceChildren(frag);
@@ -142,15 +176,40 @@ export async function renderPdf(rel: string, isCurrent = () => true, sourceRevis
   if ($<HTMLInputElement>("pdf-find").value.trim()) await findInPdf(false);
 }
 
+/** The PDF already shown, drawn again (new width, zoom, colours). From memory: after a failed or stopped compile the
+ * file on disk may be cut short or gone (audit compile-2), and what is shown keeps the revision it was made from. */
+async function redrawPdf() {
+  const doc = pdfDoc, project = root;
+  if (!doc || !project) return;
+  const job = ++pdfJob;
+  const frag = await drawPages(doc, () => job === pdfJob && root === project && pdfDoc === doc);
+  if (frag) await showPages(frag);
+}
+
 // Re-rasterise at the new width once resizing settles; CSS scales the canvases meanwhile.
 let pdfResizeTimer: number | null = null;
 export function rerenderPdfSoon() {
   // Until the pages are redrawn at the new size, the text layer no longer lines up with them.
-  if (lastPdf) box.classList.add("rescaling");
+  if (pdfDoc) box.classList.add("rescaling");
   if (pdfResizeTimer) clearTimeout(pdfResizeTimer);
   pdfResizeTimer = window.setTimeout(() => {
-    if (lastPdf && root && !pdfBuildBusy) renderPdf(lastPdf, () => true, documentProgress.pdfRevision).catch(() => {});
+    if (!pdfDoc || !root || pdfBuildBusy) return;
+    // The PDF being read will be drawn at the width it finds; a resize after that point is drawn again afterwards.
+    if (loading) { redrawLater = true; return; }
+    redrawPdf().catch(() => {});
   }, 200);
+}
+
+/** Back from a comparison of versions to the paper shown before it, with the freshness it had. */
+export async function showPaper(fallback: string) {
+  $("pdf-diff").hidden = true;
+  const before = paper;
+  if (!before || before.project !== root) { await renderPdf(fallback); return; }
+  paper = null;
+  pdfDoc = before.doc;
+  lastPdf = before.rel;
+  documentProgress.published(before.revision);
+  await redrawPdf();
 }
 window.addEventListener("resize", rerenderPdfSoon);
 
@@ -176,7 +235,7 @@ function updatePageLabel() {
   const pages = [...box.querySelectorAll<HTMLElement>(".pdf-page")];
   if (!pages.length) return;
   // The page under a line 40% down the pane is the one being read.
-  const line = scroller.getBoundingClientRect().top + scroller.clientHeight * 0.4;
+  const line = scroller.getBoundingClientRect().top + scroller.clientHeight * 0.4 * (appearance.uiScale || 1);
   const reading = pages.find((p) => p.getBoundingClientRect().bottom >= line) ?? pages[pages.length - 1];
   $("pdf-page-label").textContent = `Strana ${reading.dataset.page} z ${pages.length}`;
 }
@@ -210,7 +269,8 @@ function showMatch(index: number) {
   const spot = hit.getBoundingClientRect();
   const pane = scroller.getBoundingClientRect();
   if (spot.top < pane.top + 40 || spot.bottom > pane.bottom - 40) {
-    scroller.scrollTop += spot.top - pane.top - scroller.clientHeight / 3;
+    // The size of the interface is in the places the browser measures, not in scrollTop.
+    scroller.scrollTop += (spot.top - pane.top) / (appearance.uiScale || 1) - scroller.clientHeight / 3;
   }
 }
 
@@ -425,7 +485,7 @@ export async function showInPdf() {
     sheet.appendChild(mark);
 
     const rect = sheet.getBoundingClientRect();
-    scroller.scrollTop += rect.top - scroller.getBoundingClientRect().top + (spot.y / h) * rect.height - scroller.clientHeight / 3;
+    scroller.scrollTop += (rect.top - scroller.getBoundingClientRect().top + (spot.y / h) * rect.height) / (appearance.uiScale || 1) - scroller.clientHeight / 3;
     setTimeout(() => mark.classList.add("fading"), 900);
     setTimeout(() => mark.remove(), 1700);
   } catch (err) {

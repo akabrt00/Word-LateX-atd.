@@ -3,7 +3,9 @@
 // "← Zpět k úpravám" (or Esc) returns to the same place: the editor is only covered, never re-rendered.
 // The saved pane layout (localStorage) is not touched: the PDF pane is hidden/shown with CSS only.
 import "./word-compile.css";
+import { documentProgress } from "./document-progress";
 import { rerenderPdfSoon } from "./preview";
+import { compileFailureHint, readableError } from "./ux-texts";
 
 export function initWordCompile(): void {
   const root = document.documentElement;
@@ -32,12 +34,11 @@ export function initWordCompile(): void {
   error.hidden = true;
   error.setAttribute("role", "alert");
   const errorText = document.createElement("p");
+  const errorHint = Object.assign(document.createElement("p"), { className: "wv-hint" });
   const errorBack = document.createElement("button");
   errorBack.type = "button";
   errorBack.textContent = "← Zpět k úpravám";
-  error.append(Object.assign(document.createElement("h2"), { textContent: "PDF se nepodařilo vytvořit" }), errorText,
-    Object.assign(document.createElement("p"), { className: "wv-hint", textContent: "Text zůstal uložený. Podrobnosti o chybě najdete v režimu LaTeX v panelu Problémy." }),
-    errorBack);
+  error.append(Object.assign(document.createElement("h2"), { textContent: "PDF se nepodařilo vytvořit" }), errorText, errorHint, errorBack);
   app.append(bar, error);
 
   const statusText = document.getElementById("status-text");
@@ -80,7 +81,9 @@ export function initWordCompile(): void {
     if (waiting && failed) {
       state.textContent = "Překlad se nezdařil";
       state.dataset.state = "err";
-      errorText.textContent = statusText?.textContent?.trim() || "Kompilace se nezdařila.";
+      errorText.textContent = readableError(statusText?.textContent ?? "") || "Kompilace se nezdařila.";
+      // a compile saves first; when that failed, the text is not saved (ux-a11y-4)
+      errorHint.textContent = compileFailureHint(documentProgress.unsaved.size);
       error.hidden = false;
       errorBack.focus({ preventScroll: true });
     } else {
@@ -108,8 +111,14 @@ export function initWordCompile(): void {
   back.onclick = close;
   errorBack.onclick = close;
   document.addEventListener("keydown", e => {
+    const ctrlEnter = e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey;
+    // An open dialog (a comment, a footnote) keeps its keys: no compile behind it, and Esc closes the dialog.
+    if (document.querySelector("dialog[open]")) {
+      if (ctrlEnter && root.dataset.labMode === "word") e.preventDefault(); // the global Ctrl+Enter skips prevented keys
+      return;
+    }
     // Ctrl+Enter compiles everywhere in Writer; in Word mode it also shows the finished PDF.
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && root.dataset.labMode === "word") {
+    if (ctrlEnter && root.dataset.labMode === "word") {
       e.preventDefault(); e.stopPropagation(); compile(); return;
     }
     if (e.key === "Escape" && isOpen() && !document.querySelector("#ws-backstage:not([hidden])")) {

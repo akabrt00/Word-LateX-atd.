@@ -8,7 +8,7 @@ import {encodeGroup} from '../src/word-structure.ts';
 import {setThesis} from '../src/word-headings.ts';
 import {setPaper,wordSchema} from '../src/word-syntax.ts';
 import {setImportedLists} from '../src/word-lists.ts';
-import {acceptAllEdits,changesSetup,checkNote,commentSource,highlightOptions,optionsInfo,reviewAtom,reviewId,reviewOptionsOk,shownNote} from '../src/word-review.ts';
+import {acceptAllEdits,changesSetup,checkNote,commentSource,graphicsSetup,highlightOptions,optionsInfo,preambleTexts,reviewAtom,reviewId,reviewOptionsOk,shownNote} from '../src/word-review.ts';
 import {commentTr,resolveReview,reviewAt} from '../src/word-review-edit.ts';
 
 const paper=run=>{setThesis(true);setPaper(true);setImportedLists(true);try{return run();}finally{setThesis(false);setPaper(false);setImportedLists(false);}};
@@ -149,6 +149,55 @@ test('the preamble gets the package and the author once, as whole lines, in the 
   assert.throws(()=>changesSetup('Kapitola bez preambule.','AK','x'),/begin\{document\}/);
   assert.throws(()=>changesSetup(bare,'A-K','x'),/písmena/);
   assert.match(changesSetup(bare,'AK','50 % {x}').insert,/name=\{50 \\% \\\{x\\\}\}/);
+});
+
+test('a file the preamble reads may load changes and define its authors: LaTeX takes neither twice',()=>{
+  const main='\\documentclass[BP]{tulthesis}\n\\input{nastaveni/balicky}\n\\input{nastaveni/udaje}\n\n\\begin{document}\n\\input{kapitoly/uvod}\n\\end{document}\n', put=(edit,source=main)=>source.slice(0,edit.from)+edit.insert+source.slice(edit.to);
+  const author='\\definechangesauthor[name={Jan Test}, color=teal]{JT}\n', packages='\\usepackage{amsmath}\n\\usepackage{changes}\n'+author;
+  const files=(balicky,uvod='Text.')=>[{rel:'nastaveni/balicky.tex',text:balicky},{rel:'nastaveni/udaje.tex',text:'% udaje\n'},{rel:'kapitoly/uvod.tex',text:uvod}], others=(...x)=>preambleTexts(main,files(...x),[...files(...x).map(f=>f.text),main]);
+  assert.deepEqual(others(packages),[packages,'% udaje\n']);
+  assert.equal(changesSetup(main,'JT','Jan Test',others(packages)),null);
+  assert.equal(changesSetup(main,'JT','Jan Test',others(packages.replace(/\n/g,'\r\n'))),null);
+  // The author under several lines, in another file of the preamble that the first one reads.
+  assert.equal(changesSetup(main,'JT','Jan Test',preambleTexts(main,[...files('\\usepackage{changes}\n\\input{nastaveni/autori}\n'),{rel:'nastaveni/autori.tex',text:'\\definechangesauthor[\n  name={Jan Test}, % já\n  color=teal\n]{JT}\n'}])),null);
+  // Only the author is missing: it stands behind the last file the preamble reads, never without the package before it.
+  const only=changesSetup(main,'JT','Jan Test',others('\\usepackage{changes}\n'));
+  assert.equal(put(only),main.replace('{nastaveni/udaje}\n','{nastaveni/udaje}\n'+only.insert));assert.match(only.insert,/^\\definechangesauthor\[name=\{Jan Test\}, color=\w+\]\{JT\}\n$/);
+  const turned=main.replace('\\input{nastaveni/balicky}\n\\input{nastaveni/udaje}\n','\\usepackage{xcolor}\n\\input{nastaveni/udaje}\n\\input nastaveni/balicky\n');
+  assert.ok(put(changesSetup(turned,'JT','Jan Test',preambleTexts(turned,files('\\usepackage{changes}\n'))),turned).includes('\\input nastaveni/balicky\n\\definechangesauthor'));
+  // A line behind % does not count, nor does an example in a chapter or a file nothing reads.
+  const both=changesSetup(main,'JT','Jan Test',[]);assert.match(both.insert,/^\\usepackage\{changes\}\n\\definechangesauthor/);
+  for(const texts of [others(packages.replace(/^/gmu,'% ')),others('\\usepackage{amsmath} % \\usepackage{changes}\n'),others('',packages),preambleTexts(main,[...files(''),{rel:'stare/balicky.tex',text:packages}]),preambleTexts(main.replace('\\input{nastaveni/balicky}','% \\input{nastaveni/balicky}'),files(packages))])
+    assert.equal(changesSetup(main,'JT','Jan Test',texts)?.insert,both.insert);
+  // A package of the project; it has no name on the page.
+  const own=main.replace('\\input{nastaveni/udaje}','\\usepackage{vlastni}'), sty='\\ProvidesPackage{vlastni}\n\\RequirePackage[final]{changes}\n';
+  assert.match(changesSetup(own,'JT','Jan Test',preambleTexts(own,files(''),['',sty])).insert,/^\\definechangesauthor/);
+  // The same initials of somebody else.
+  assert.equal(reviewId('Jana Tichá',[main,...others(packages)].join('\n')),'JT2');
+  // In the main file a command goes over several lines too.
+  const wide='\\documentclass{article}\n\\usepackage[\n  margin=2cm\n]{geometry}\n\\begin{document}\n\\end{document}\n';
+  assert.ok(put(changesSetup(wide,'JT','x'),wide).includes(']{geometry}\n\\usepackage{changes}\n'));
+  assert.equal(changesSetup(wide.replace('{geometry}','{changes}\n\\definechangesauthor[\n  color=red\n]{JT}'),'JT','x'),null);
+});
+
+test('the first picture brings graphicx to a main file without it, once and as a whole line',()=>{
+  const blank='\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[czech]{babel}\n% \\usepackage{graphicx}\n\n\\begin{document}\nText.\n\\end{document}\n';
+  const edit=graphicsSetup(blank), out=blank.slice(0,edit.from)+edit.insert+blank.slice(edit.to);
+  assert.equal(out,blank.replace('{babel}\n','{babel}\n\\usepackage{graphicx}\n'));
+  assert.equal(graphicsSetup(out),null);
+  // CRLF stays CRLF; without a package line it stands before \begin{document}.
+  assert.equal(graphicsSetup(blank.replace(/\n/g,'\r\n')).insert,'\\usepackage{graphicx}\r\n');
+  const bare='\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n';
+  assert.equal(graphicsSetup(bare).from,'\\documentclass{article}\n'.length);
+  // Loaded already: in a list, by another package, by the class, or by the project's own style.
+  const with_=line=>bare.replace('\\begin',()=>line+'\n\\begin');
+  for(const line of ['\\usepackage[draft]{xcolor, graphicx}','\\usepackage{tikz}','\\usepackage{pdfpages}'])assert.equal(graphicsSetup(with_(line)),null,line);
+  assert.ok(graphicsSetup(with_('\\usepackage{graphics}')),'graphics alone does not know width=');
+  assert.equal(graphicsSetup(bare.replace('{article}','[BP]{tulthesis}')),null);
+  assert.equal(graphicsSetup(with_('\\usepackage{tul-semestralni}'),['\\ProvidesPackage{tul-semestralni}\n\\RequirePackage{graphicx}\n']),null);
+  assert.ok(graphicsSetup(with_('\\usepackage{vlastni}'),['\\ProvidesPackage{vlastni}\n% \\RequirePackage{graphicx}\n']));
+  // A chapter has no preamble.
+  assert.equal(graphicsSetup('Kapitola bez preambule.'),null);
 });
 
 test('accept all changes every tracked change, also inside a highlight, and leaves comments and the preamble',()=>{

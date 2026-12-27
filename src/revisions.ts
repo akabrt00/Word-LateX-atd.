@@ -4,11 +4,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $, baseName, mainFile, root, setStatus, showLog } from "./core";
 import { openPalette, type PaletteItem } from "./palette";
-import { openFile } from "./project";
-import { pdfSelection, renderPdf } from "./preview";
+import { listFiles, openFile } from "./project";
+import { createDocument } from "./document-files";
+import { takenAs } from "./paths";
+import { pdfSelection, renderPdf, showPaper } from "./preview";
 import { refreshFiles } from "./sidebar";
 import type { CompileResult } from "./types";
-import { showStop } from "./build";
+import { beginTex, endTex, stopWasRequested } from "./build";
+import { abandonedComparison, compareVersions } from "./compile-flow";
+import { save } from "./project";
+import { saveSide } from "./split";
 
 interface Commit { hash: string; subject: string; when: string }
 interface Version { id: number; added: number; removed: number }
@@ -16,29 +21,27 @@ interface Version { id: number; added: number; removed: number }
 const paperPdf = () => `build/${baseName(mainFile).replace(/\.tex$/, "")}.pdf`;
 
 async function compare(base: { git?: string; history?: number }, label: string) {
-  setStatus(`Porovnávám s verzí ${label}…`, "busy");
-  showStop(true);
-  try {
-    const result = await invoke<CompileResult>("compile_diff", { root, main: mainFile, base });
-    if (!result.ok || !result.pdf) {
-      showLog("Porovnání verzí – podrobnosti", result.log);
-      setStatus("PDF s vyznačenými změnami se nepodařilo přeložit. Důvod je dole v panelu.", "err");
-      return;
-    }
-    await renderPdf(result.pdf);
-    $("pdf-diff-text").textContent = `Změny od verze ${label}: nový text modře, smazaný červeně.`;
-    $("pdf-diff").hidden = false;
-    setStatus("");
-    // Word mode has no PDF beside the page: the marked-up PDF opens over the window, like after ▶ Kompilovat.
-    document.dispatchEvent(new CustomEvent("word-show-pdf", { detail: "změny proti dřívější verzi" }));
-  } catch (e) {
-    const text = String(e);
-    if (text.includes("Překlad byl zastaven")) { setStatus("Porovnání verzí bylo zastaveno.", ""); return; }
-    showLog("Porovnání verzí – podrobnosti", text);
-    setStatus(text.length > 160 ? text.slice(0, 157) + "…" : text, "err");
-  } finally {
-    showStop(false);
-  }
+  if (!root || !mainFile) return;
+  const project = root, main = mainFile;
+  const outcome = await compareVersions({
+    begin: beginTex,
+    end: endTex,
+    where: () => `${root}\n${mainFile}`,
+    stopped: stopWasRequested,
+    save: async () => { await save(); await saveSide(); },
+    compile: () => invoke<CompileResult>("compile_diff", { root: project, main, base }),
+    render: (pdf, isCurrent) => renderPdf(pdf, isCurrent),
+    status: setStatus,
+    details: text => showLog("Porovnání verzí – podrobnosti", text),
+    show: () => {
+      $("pdf-diff-text").textContent = `Změny od verze ${label}: nový text modře, smazaný červeně.`;
+      $("pdf-diff").hidden = false;
+      // Word mode has no PDF beside the page: the marked-up PDF opens over the window, like after ▶ Kompilovat.
+      document.dispatchEvent(new CustomEvent("word-show-pdf", { detail: "změny proti dřívější verzi" }));
+    },
+  }, label);
+  const dropped = outcome === "left" ? abandonedComparison($("status-text").textContent ?? "", root === project) : null;
+  if (dropped) setStatus(dropped, "");
 }
 
 /** Pick a commit or a saved version, and see the paper's changes since then. */
@@ -65,7 +68,7 @@ export async function compareWithVersion() {
 $("pdf-diff-back").addEventListener("click", () => {
   $("pdf-diff").hidden = true;
   document.dispatchEvent(new CustomEvent("word-hide-pdf"));
-  renderPdf(paperPdf()).catch(() => setStatus("Práci znovu zobrazíte po překladu."));
+  showPaper(paperPdf()).catch(() => setStatus("Práci znovu zobrazíte po překladu."));
 });
 
 // ---------- the response to the reviewers ----------
@@ -104,9 +107,9 @@ What we did about it.
 /** Open the response letter, writing it from the template the first time. */
 export async function responseLetter() {
   if (!root) return;
-  const exists = await invoke<string>("read_file", { root, rel: RESPONSE }).then(() => true, () => false);
-  if (!exists) {
-    await invoke("write_file", { root, rel: RESPONSE, content: RESPONSE_TEMPLATE });
+  // An existing letter that can't be read must not be taken for a missing one.
+  if (!takenAs(await listFiles(), RESPONSE)) {
+    await createDocument(root, RESPONSE, RESPONSE_TEMPLATE);
     await refreshFiles();
   }
   await openFile(RESPONSE);

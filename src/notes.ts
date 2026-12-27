@@ -17,6 +17,9 @@ import { setPaperless } from "./layout";
 import { renderPdf } from "./preview";
 import { setProblems } from "./problems";
 import { listFiles, openFile, revealLine } from "./project";
+import { createDocument } from "./document-files";
+import { changeFile } from "./external-write";
+import { cleanRel, takenAs } from "./paths";
 import { readAtPage } from "./reader";
 import { editSketch, newSketch, sketchSaved } from "./sketch";
 import { dueCount, reviewCards } from "./cards";
@@ -503,9 +506,11 @@ async function resolveNote(name: string, from: string | null): Promise<string> {
   return `${folder}${name.replace(NOTE, "")}.md`;
 }
 
-async function ensureNote(rel: string, content: string) {
-  const files = await listFiles();
-  if (!files.includes(rel)) await invoke("write_file", { root, rel, content });
+/** The note, started with `content` if there isn't one; answers the name it has on disk. */
+async function ensureNote(rel: string, content: string): Promise<string> {
+  const there = takenAs(await listFiles(), rel);
+  if (!there) await createDocument(root!, rel, content);
+  return there ?? rel;
 }
 
 async function followLink(target: HTMLElement, note: string) {
@@ -514,8 +519,7 @@ async function followLink(target: HTMLElement, note: string) {
     filterByTag(target.dataset.tag);
   } else if (target.dataset.note) {
     const rel = await resolveNote(target.dataset.note, note);
-    await ensureNote(rel, `# ${noteName(rel)}\n\n`);
-    await openFile(rel);
+    await openFile(await ensureNote(rel, `# ${noteName(rel)}\n\n`));
   } else if (target.dataset.key) {
     await openCitationNote(target.dataset.key);
   } else if (target.dataset.href) {
@@ -716,11 +720,10 @@ export function newNote() {
     value: `${NOTES_DIR}/Untitled.md`,
     validate: (v) => (/[<>:"|?*]/.test(v) ? "A name can't contain < > : \" | ? or *" : null),
     submit: async (value) => {
-      let rel = value.replace(/^\/+/, "");
+      let rel = cleanRel(value).replace(/^\/+/, "");
       if (!rel.includes("/")) rel = `${NOTES_DIR}/${rel}`;
       if (!NOTE.test(rel)) rel += ".md";
-      await ensureNote(rel, `# ${noteName(rel)}\n\n`);
-      await openFile(rel);
+      await openFile(await ensureNote(rel, `# ${noteName(rel)}\n\n`));
       afterChange();
     },
   });
@@ -730,8 +733,7 @@ export async function todaysNote() {
   if (!root) return;
   const today = new Date();
   const rel = `${NOTES_DIR}/${isoDate(today)}.md`;
-  await ensureNote(rel, `# ${longDate(today)}\n\n`);
-  await openFile(rel);
+  await openFile(await ensureNote(rel, `# ${longDate(today)}\n\n`));
   afterChange();
 }
 
@@ -757,8 +759,12 @@ export function quickNote() {
         const text = editor.state.doc.toString();
         editor.dispatch({ changes: { from: 0, to: text.length, insert: add(text) }, userEvent: "input" });
       } else {
-        const text = await invoke<string>("read_file", { root, rel: INBOX }).catch(() => "");
-        await invoke("write_file", { root, rel: INBOX, content: add(text) });
+        try {
+          await changeFile(INBOX, add, true);
+        } catch (e) {
+          setStatus(`Couldn't save the note: ${e instanceof Error ? e.message : e}`, "err");
+          return;
+        }
       }
       setStatus("Saved to notes/Inbox.md");
       afterChange();
@@ -791,8 +797,7 @@ export async function ensureCitationNote(key: string): Promise<string> {
       content = `# ${entry.title || key}\n\n${byline}${link ? `\n\n<${link}>` : ""}\n\n## Summary\n\n## Key ideas\n\n## Quotes and page numbers\n\n`;
     }
   }
-  await ensureNote(rel, content);
-  return rel;
+  return ensureNote(rel, content);
 }
 
 /** Change a note's text through `edit`: in the editor when the note is open there (its unsaved
@@ -803,8 +808,7 @@ export async function editNote(rel: string, edit: (text: string) => string) {
     const text = editor.state.doc.toString();
     editor.dispatch({ changes: { from: 0, to: text.length, insert: edit(text) }, userEvent: "input" });
   } else {
-    const text = await invoke<string>("read_file", { root, rel }).catch(() => "");
-    await invoke("write_file", { root, rel, content: edit(text) });
+    await changeFile(rel, edit, true);
   }
   afterChange();
 }

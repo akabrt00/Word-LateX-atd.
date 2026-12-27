@@ -53,7 +53,9 @@
 #files-panel.structure-only #file-outline {flex:1;max-height:none}
 #files-panel.structure-only #outline-toggle {display:none}
 .ux-sr {position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
-#lab-projection:not([hidden]) {padding:0 0 32px;background:var(--desk);scroll-padding-top:95px;scrollbar-gutter:stable}
+#lab-projection:not([hidden]) {padding:0 0 32px;background:var(--desk);scrollbar-gutter:stable}
+/* The ribbon lies over the top of the page. A focused button of the ribbon itself is always in view, so it must move nothing. */
+#lab-projection:not(:has(#word-toolbar :focus)) {scroll-padding-top:var(--ribbon,95px)}
 #word-toolbar {position:sticky;top:0;align-items:center;gap:4px;padding:7px 12px;margin:0;background:var(--panel);border-bottom:1px solid var(--border);color:var(--fg);z-index:3}
 #word-toolbar select {max-width:10em;padding:3px;border:1px solid var(--border-hi);border-radius:4px;background:var(--bg);color:var(--fg)}
 #word-toolbar label {color:var(--fg-dim);font-size:12px}
@@ -106,7 +108,7 @@
 .lab-page .ProseMirror strong em,.lab-page .ProseMirror em strong{font-weight:700;font-style:italic}
 
 /* WORD-RIBBON-001: Home tab of a Word-like ribbon. Tabs on top, labelled groups below. */
-#word-toolbar {display:flex;flex-direction:column;align-items:stretch;gap:0;padding:0;flex-wrap:nowrap}
+#word-toolbar {left:0;display:flex;flex-direction:column;align-items:stretch;gap:0;padding:0;flex-wrap:nowrap}
 .rb-tabs {display:flex;align-items:flex-end;justify-content:space-between;gap:8px;padding:2px 10px 0;border-bottom:1px solid var(--border);flex-wrap:wrap}
 .rb-tabs [role=tablist] {display:flex;gap:2px}
 .rb-tab {border:0;border-bottom:3px solid transparent;background:transparent;color:var(--fg-dim);padding:6px 13px 5px;font:inherit;font-size:13px;cursor:pointer}
@@ -143,6 +145,8 @@
 
 @media(max-width:1100px) {.rb-panel {min-height:84px} .rb-style {width:66px}}
 ::highlight(lab-find) {background-color:#ffd43b;color:#111}
+/* WORD-SPELL-001: a misspelled word in Word mode. A highlight, never a class or a node inside the editor. */
+::highlight(lab-spell) {text-decoration:underline wavy #d1242f;text-decoration-skip-ink:none;text-underline-offset:3px}
 /* Narrow centre column (PDF preview open): groups wrap to a second row instead of being cut off. */
 .rb-panel {flex-wrap:wrap;row-gap:2px;overflow:visible}
 .rb-group {border-bottom:0}
@@ -191,21 +195,29 @@
 :root:not([data-lab-mode=word]):not([data-lab-mode=hybrid]) .rb-file {display:none}
 
 /* WORD-MAIN-001: an imported paper. Grey = protected LaTeX, kept in the file as it is. */
-.lab-raw{background:#ececf1;color:#333;border-radius:4px;padding:0 4px;font-family:Consolas,monospace;font-size:.88em;white-space:normal;cursor:default}
-.lab-raw.ProseMirror-selectednode{outline:2px solid #4b3a9c}
+/* In a dark theme the locked parts are a little lighter than the page, never white; the light look is the second value. */
+:root:not([data-theme=light]){--lock-bg:var(--surface);--lock-hover:var(--raised);--lock-line:var(--border-hi);--lock-label:var(--fg-dim);--lock-fg:var(--fg);--lock-accent:var(--accent-hi)}
+.lab-raw{background:var(--lock-bg,#ececf1);color:var(--lock-fg,#333);border-radius:4px;padding:0 4px;font-family:Consolas,monospace;font-size:.88em;white-space:normal;cursor:default}
+.lab-raw.ProseMirror-selectednode{outline:2px solid var(--lock-accent,#4b3a9c)}
 .lab-labelled{list-style:none}
-.lab-labelled::before{content:attr(data-label);display:inline-block;background:#ececf1;color:#333;border-radius:4px;padding:0 5px;margin-right:8px;font-family:Consolas,monospace;font-size:.88em}
+.lab-labelled::before{content:attr(data-label);display:inline-block;background:var(--lock-bg,#ececf1);color:var(--lock-fg,#333);border-radius:4px;padding:0 5px;margin-right:8px;font-family:Consolas,monospace;font-size:.88em}
 .lab-labelled>p:first-child{display:inline}
 .lab-list-description{padding-left:0}
 html[data-lab-mode="word"] #lab-blocks[data-paper] .lab-object[data-kind="opaque"]>pre{display:none}
 html:not([data-lab-mode="word"]) .lab-paper-chip{display:none}
 html[data-lab-mode="word"] .lab-paper-hidden{display:none}
-.lab-paper-chip{display:block;width:100%;text-align:left;border:0;border-left:4px solid #b4b4c0;background:#f3f3f6;color:#555;padding:6px 10px;margin:6px 0;font:12.5px "Segoe UI",sans-serif;cursor:pointer;white-space:normal}
-.lab-paper-chip:hover{background:#ebebf1}
-.lab-paper-text{display:block;margin-top:3px;color:#333;font-size:12.5px;max-height:5.2em;overflow:hidden}
-.lab-paper-title .lab-paper-chip{border:0;background:none;padding:0;margin:10px 0 2px;color:#222;font:700 15px "Segoe UI",sans-serif}
+.lab-paper-chip{display:block;width:100%;text-align:left;border:0;border-left:4px solid var(--lock-line,#b4b4c0);background:var(--lock-bg,#f3f3f6);color:var(--lock-label,#555);padding:6px 10px;margin:6px 0;font:12.5px "Segoe UI",sans-serif;cursor:pointer;white-space:normal}
+.lab-paper-chip:hover{background:var(--lock-hover,#ebebf1)}
+.lab-paper-text{display:block;margin-top:3px;color:var(--lock-fg,#333);font-size:12.5px;max-height:5.2em;overflow:hidden}
+/* A sample of code keeps its lines, also before the first compile. */
+.lab-paper-text.lab-paper-code{white-space:pre;font-family:Consolas,"Courier New",monospace;max-height:16em;overflow:hidden}
+#lab-projection .lab-page.lab-pdf .lab-paper-code{max-height:none;margin-top:0;font-size:calc(10*96px/72.27);line-height:calc(14.5*96px/72.27)}
+#lab-projection .lab-page.lab-pdf .lab-paper-drawing{min-height:var(--drawing);text-align:center}
+.lab-paper-title .lab-paper-chip{border:0;background:none;padding:0;margin:10px 0 2px;color:var(--fg);font:700 15px "Segoe UI",sans-serif}
+.lab-paper-title .lab-paper-text{color:var(--fg-dim)}
 #lab-paper-share{background:#d8f3dd;color:#14532d;border-radius:4px;padding:1px 8px;font-weight:600}
-.lab-raw-space{font-size:0;padding:0 2px;background:#e4e4ea}
+.lab-raw-par{background:none;padding:0}.lab-raw-par::before{content:"";display:block;height:.4em}
+.lab-raw-space{font-size:0;padding:0 2px;background:var(--lock-hover,#e4e4ea)}
 [data-paper] .lab-object[data-kind="opaque"]>.lab-source-link{position:absolute;right:0;bottom:0;background:var(--panel);z-index:1}
 html[data-lab-mode="word"] .lab-page [data-paper] .lab-object[data-kind="opaque"]{margin:2px 0;padding:0}
 
@@ -216,11 +228,12 @@ html[data-lab-mode="word"] .lab-page [data-paper] .lab-object[data-kind="opaque"
 html[data-lab-mode="hybrid"] .lab-part{opacity:.8}
 #lab-catcher{position:fixed;left:0;top:0;width:1px;height:1px;padding:0;border:0;opacity:0;resize:none;pointer-events:none}
 /* WORD-REV-001: comments and tracked changes of the `changes` package. */
-.lab-rev-added{color:#1b6b2a;text-decoration:underline 2px #2e9e44;text-underline-offset:3px;background:rgba(46,158,68,.08)}
-.lab-rev-note{background:#fff1b8;border-bottom:2px solid #f0b429;border-radius:2px;cursor:help}
+.lab-rev-added{color:var(--ok);text-decoration:underline 2px #2e9e44;text-underline-offset:3px;background:rgba(46,158,68,.08)}
+/* A light mark in every theme: the text in it, and the changes inside it, keep the colours of the light page. */
+.lab-rev-note{color:#20232e;--fg:#20232e;--ok:#1b6b2a;--err:#b3261e;background:#fff1b8;border-bottom:2px solid #f0b429;border-radius:2px;cursor:help}
 .lab-rev-deleted,.lab-rev-replaced,.lab-rev-comment{cursor:default;white-space:normal}
-.lab-rev-deleted del,.lab-rev-replaced del{color:#b3261e;text-decoration:line-through 2px #b3261e}
-.lab-rev-replaced ins{color:#1b6b2a;text-decoration:underline 2px #2e9e44;text-underline-offset:3px;margin-right:2px}
+.lab-rev-deleted del,.lab-rev-replaced del{color:var(--err);text-decoration:line-through 2px #b3261e}
+.lab-rev-replaced ins{color:var(--ok);text-decoration:underline 2px #2e9e44;text-underline-offset:3px;margin-right:2px}
 .lab-rev-bubble{display:inline-block;background:#fff1b8;border:1px solid #f0b429;border-radius:10px 10px 10px 2px;padding:0 6px;font-size:.78em;line-height:1.5;vertical-align:.25em;color:#5a4500;cursor:help}
 .lab-rev.ProseMirror-selectednode{outline:2px solid #4b3a9c;border-radius:3px}
 /* WORD-HINT-001: why Word mode does not open this project, and the way on. */
@@ -239,3 +252,32 @@ html[data-lab-mode="hybrid"] .lab-part{opacity:.8}
 .lab-refusal:not([hidden]) + .lab-page{display:none}
 /* WORD-REV-002: the "Sledovat změny" switch looks pressed while tracking is on. */
 #word-toolbar .rb-big[aria-pressed=true]{background:var(--accent-dim);border-color:var(--accent);color:var(--accent)}
+/* WORD-SLIDES-001: a presentation. A slide is drawn from its consecutive cards (classes only, no wrapper element):
+   the first card carries the name and the buttons, the last one closes the frame. No A4 page under the slides. */
+#lab-projection .lab-page:has(#lab-blocks[data-slides]){min-height:0}
+.lab-slides-intro{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 6px;padding:8px 12px;border-left:4px solid var(--accent);border-radius:4px;background:var(--accent-dim);color:var(--fg);font:12.5px/1.45 "Segoe UI",sans-serif}
+.lab-slides-intro[hidden]{display:none}
+.lab-slides-intro p{margin:0;flex:1 1 320px}
+#lab-blocks>.lab-object.lab-slide{margin:0;padding:3px 22px;border:solid var(--border-hi);border-width:0 1px;border-radius:0;background:var(--bg)}
+#lab-blocks>.lab-object.lab-slide-start{margin-top:22px;padding-top:0;border-top-width:1px;border-radius:10px 10px 0 0}
+#lab-blocks>.lab-object.lab-slide-end{margin-bottom:6px;border-bottom-width:1px;border-radius:0 0 10px 10px;box-shadow:0 3px 10px #13182b14}
+#lab-blocks>.lab-object.lab-slide-raw{border-radius:10px;padding-bottom:8px}
+html[data-lab-mode="word"] #lab-blocks>.lab-object.lab-slide-end:not(.lab-slide-raw){display:block!important;height:12px;padding:0}
+html[data-lab-mode="word"] #lab-blocks>.lab-object.lab-slide-end:not(.lab-slide-raw)>*{display:none}
+.lab-slide-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:0 -22px 6px;padding:5px 8px 5px 14px;border-bottom:1px solid var(--border);border-radius:10px 10px 0 0;background:var(--panel);color:var(--fg-dim);font:600 12px Inter,"Segoe UI",sans-serif}
+.lab-slide-head>.lab-source-link{margin-right:auto;padding:0 6px;line-height:1.4;height:auto;border:0;background:none}
+.lab-slide-tools{display:flex;gap:3px;flex-wrap:wrap}
+.lab-slide-tool{border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--fg);font:500 12px Inter,"Segoe UI",sans-serif;padding:2px 9px;cursor:pointer;white-space:nowrap}
+.lab-slide-tool:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+.lab-slide-tool:disabled{opacity:.4;cursor:default}
+.lab-slide-tool:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.lab-slide-tool[data-slide-tool=delete]:hover:not(:disabled){border-color:var(--err,#b3261e);color:var(--err,#b3261e)}
+.lab-page .lab-slide-heading .ProseMirror{font:700 1.3rem/1.3 Inter,"Segoe UI",sans-serif;color:var(--accent)}
+.lab-page .lab-slide-subtitle .lab-slide-heading .ProseMirror{font-size:1.02rem;font-weight:600;color:var(--fg-dim)}
+.lab-slide-heading .ProseMirror>p{margin:0}
+/* An empty title still shows where to write it. */
+.lab-slide-title .lab-slide-heading .ProseMirror>p:only-child:has(>br:only-child)::before{content:"Nadpis snímku";float:left;height:0;color:var(--fg-dim);opacity:.6;pointer-events:none}
+.lab-slide-subtitle .lab-slide-heading .ProseMirror>p:only-child:has(>br:only-child)::before{content:"Podnadpis snímku";float:left;height:0;color:var(--fg-dim);opacity:.6;pointer-events:none}
+:root[data-lab-mode=word] #lab-blocks[data-slides] .lab-word-text .ProseMirror{font-family:Inter,"Segoe UI",sans-serif}
+/* An item that shows up step by step says when. */
+.lab-labelled.lab-overlay::before{background:var(--accent-dim);color:var(--accent);font:600 .78em Inter,"Segoe UI",sans-serif;padding:1px 6px}

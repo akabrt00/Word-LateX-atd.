@@ -5,10 +5,12 @@ import { $, assignDirty, baseName, changeListeners, current, dirty, localKeys, r
 import { documentProgress } from "./document-progress";
 import { view } from "./editor";
 import { ICONS } from "./icons";
+import { sameText } from "./line-endings";
 import { leaveNotebook } from "./notebook";
 import { openFile, save, setMainView } from "./project";
 import { rememberCursor, saveSessionSoon } from "./session";
 import { FILE_ICON, refreshFiles } from "./sidebar";
+import { commitPendingFields } from "./word-pending";
 
 export let openTabs: string[] = [];
 
@@ -33,7 +35,7 @@ export function stashEditor() {
 export function takeStashed(rel: string, text: string): Stashed | null {
   const hit = stashed.get(rel);
   stashed.delete(rel);
-  return hit && hit.state.doc.toString() === text ? hit : null;
+  return hit && sameText(hit.state.doc.toString(), text) ? hit : null;
 }
 
 export function noteOpened(rel: string) {
@@ -112,6 +114,7 @@ export async function closeTab(rel: string) {
     renderTabs();
     return;
   }
+  commitPendingFields();
   if (dirty) await save();
   const next = openTabs[at + 1] ?? openTabs[at - 1];
   openTabs.splice(at, 1);

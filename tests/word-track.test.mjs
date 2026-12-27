@@ -51,7 +51,8 @@ test('replacing a selection: the old text deleted, the new added; formats are ke
   const a=pos(s,'dobré'),b=a+'dobré'.length;
   s=s.apply(s.tr.setSelection(TextSelection.create(s.doc,a,b)));
   const [src]=edit(s,s=>s.tr.insertText('skvělé'));
-  assert.equal(src,'Je to \\textbf{velmi \\deleted[id=AK]{dobré}\\added[id=AK]{skvělé}} řešení.');
+  // The addition stays outermost (word-syntax.ts), so it can be edited and accepted after the page is read again.
+  assert.equal(src,'Je to \\textbf{velmi \\deleted[id=AK]{dobré}}\\added[id=AK]{\\textbf{skvělé}} řešení.');
 });
 
 test('a paste in one paragraph is added; accepting all leaves the new text only', () => {

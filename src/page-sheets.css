@@ -1,0 +1,104 @@
+/* WORD-WYSIWYG-001: the sheets under the Word page. Every rule needs .pdf-paged, which page-sheets.ts puts on the page only
+   while the look of the PDF is on; places and lengths come from there. */
+#lab-projection .lab-page.pdf-paged{background:none;box-shadow:none;border:0;border-radius:0;padding-bottom:0;isolation:isolate;position:relative}
+.pdf-sheets{position:absolute;inset:0;z-index:-1;pointer-events:none;user-select:none;overflow-anchor:none;contain:layout style}
+.pdf-sheet{position:absolute;left:0;right:0;background:var(--bg);box-shadow:0 1px 6px #0003}
+:root:not([data-theme=light]) .pdf-sheet{box-shadow:0 0 0 1px color-mix(in oklab,var(--fg) 16%,transparent)}
+.pdf-sheet-text{position:absolute;white-space:pre;color:color-mix(in oklab,oklch(from var(--pdf-ink) max(l,.75) c h) 40%,var(--fg))}
+:root[data-theme=light] .pdf-sheet-text{color:var(--pdf-ink)}
+.pdf-sheet-text::before{content:attr(data-text)/""}
+.pdf-sheet-logo{position:absolute;background:center/100% 100% no-repeat}
+:root:not([data-theme=light]) .pdf-sheet-logo{filter:invert(.88) hue-rotate(180deg)}
+/* Why a sheet is longer than A4 or half empty: beside the place where the page of the PDF ends, or in the empty place. */
+.pdf-sheet-remark{position:absolute;font:11px/1.4 "Segoe UI",sans-serif;color:var(--muted);text-align:center}
+.pdf-sheet-remark::before{content:attr(data-text)/""}
+/* Its words stand above the line: under it a sheet may be only a line or two longer. */
+.pdf-sheet-end{left:8px;text-align:left}
+.pdf-sheet-end::before{position:absolute;left:0;bottom:5px;width:100%}
+.pdf-sheet-end::after{content:"";position:absolute;left:-8px;top:0;width:calc(210mm);border-top:1px dashed color-mix(in oklab,var(--muted) 60%,transparent)}
+.pdf-sheet-rule{position:absolute;border-top:0 solid var(--fg);height:0}
+:root[data-theme=light] .pdf-sheet-rule{border-color:#000}
+
+/* The gap before a line that opens a sheet: an empty float under the line above, so the lines stay as high as the others and the text
+   stays in one piece for the caret (page-sheets.ts, gapPlace). */
+.lab-pdf .pdf-turn::before,.lab-pdf .pdf-turn-next::after{content:""/"";float:left;width:100%;height:var(--pdf-gap);margin:0;padding:0;border:0}
+.lab-pdf .pdf-turn-empty::after{display:block;float:none;width:auto}
+.lab-pdf .pdf-divided{white-space:pre-wrap}
+:where(.lab-pdf .pdf-whole){white-space:pre}
+
+/* A figure or a table TeX moved away stands where the PDF has it, out of the column of the text. */
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-lifted{position:absolute;margin-top:0!important;z-index:1}
+/* Where it is, small in the margin beside the text it was moved from; drawn, so it is not in a copy of the text. */
+.pdf-moved{position:absolute;left:4px;box-sizing:border-box;padding-right:4px;font:10px/1.35 "Segoe UI",sans-serif;color:var(--muted);text-align:right;opacity:.6;pointer-events:auto;cursor:pointer}
+.pdf-moved:hover{opacity:1;color:var(--accent)}
+.pdf-moved::before{content:attr(data-text)/""}
+
+/* \LTcapwidth */
+#lab-projection .lab-page.lab-pdf .pdf-long-table:not(.pdf-cap-wide)>.lab-cap:has(.lab-cap-rich){width:min(100%,calc(289.08*96px/72.27))}
+/* A long table on more sheets: every cell draws its own borders, so its rows can be moved, and the last one of a sheet has a rule under it. */
+#lab-projection .lab-page.lab-pdf .pdf-split{border-collapse:separate;border-spacing:0}
+#lab-projection .lab-page.lab-pdf .pdf-long-table:has(.pdf-split):hover{background:none}
+#lab-projection .lab-page.lab-pdf .pdf-long-table:has(.pdf-split)>.lab-obj-tools{top:var(--pdf-tools,calc(100% - 2px))}
+#lab-projection .lab-page.lab-pdf .pdf-split .pdf-right+.pdf-left{border-left-width:0}
+#lab-projection .lab-page.lab-pdf .pdf-split .pdf-row-end>td{box-shadow:0 var(--pdf-end,var(--pdf-rule)) currentcolor}
+#lab-projection .lab-page.lab-pdf .pdf-split .pdf-row-bare>td::before{content:none}
+#lab-projection .lab-page.lab-pdf .pdf-split .pdf-row-gone{visibility:hidden}
+.pdf-head-copy,.pdf-foot-copy{position:absolute}
+.pdf-lone-rule{position:absolute;left:0;right:0}
+#lab-projection .lab-page.lab-pdf :is(.pdf-head-copy,.pdf-foot-copy) .lab-foreign-table{table-layout:fixed;width:100%;margin:0}
+
+/* Notes at the foot of their sheets. */
+#lab-projection .lab-page.pdf-paged .lab-footnotes{position:static;margin:0;padding:0;overflow-anchor:none}
+#lab-projection .lab-page.pdf-paged .lab-footnotes::before{content:none}
+#lab-projection .lab-page.pdf-paged .lab-footnotes li{position:absolute;box-sizing:border-box;left:var(--pdf-left);width:var(--pdf-width)}
+
+/* Every line of a note is drawn as it was counted (page-look.ts, drawNote); the end of a line is drawn too, so it is not copied. */
+#lab-projection .lab-page.pdf-paged .lab-footnotes li.pdf-note-laid{white-space:pre;text-align:left}
+/* The mark ends where the text of the note begins, as \@makefntext has it. */
+#lab-projection .lab-page.pdf-paged .lab-footnotes li.pdf-note-laid::before{display:inline-block;width:0;direction:rtl}
+.pdf-note-end::after{content:"\A"/"";white-space:pre}
+.pdf-note-hyphen::after{content:"-\A"/""}
+
+/* What prints nothing hangs in the margin, small, as its name; two or three in a row under each other. */
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-hang{height:0;margin-top:0!important}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-hang>.lab-paper-chip{position:absolute;right:calc(100% + 8px);top:0;width:auto;max-width:86px;padding:1px 5px;border:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:10px/1.4 "Segoe UI",sans-serif;color:var(--muted);text-align:right;background:none}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-hang+.pdf-hang>.lab-paper-chip{top:16px}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-hang+.pdf-hang+.pdf-hang>.lab-paper-chip{top:32px}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-hang>.lab-paper-chip:is(:hover,:focus-visible){background:var(--panel);max-width:none;z-index:5}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-hang>.lab-paper-chip .lab-paper-text{display:none}
+
+/* Abstracts, key words and thanks of the thesis with the titles its class prints. */
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-front{height:auto;width:var(--pdf-front-width);margin-left:var(--pdf-front-left);color:var(--pdf-heading);font-family:"lab-lmsans10-bold";font-size:var(--pdf-front-size);line-height:var(--pdf-front-line);white-space:normal;overflow-wrap:break-word}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-wide-front{width:auto;margin-left:0}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-front:not(.pdf-wide-front){padding-top:var(--pdf-front-skip)}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-front:not(.pdf-wide-front)::after{padding-top:var(--pdf-front-skip)}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-front:not(.pdf-wide-front):not([data-front-title])::after{padding-top:0}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-front::after{content:attr(data-front-name)/"";display:block}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-front[data-front-title]::before{content:attr(data-front-title);display:block;margin-bottom:var(--pdf-front-gap)}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-front>.lab-paper-chip{position:absolute;inset:0;width:auto;max-width:none;height:auto;opacity:0;border:0;font-size:10px}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-front:focus-within{outline:2px solid var(--accent);outline-offset:3px}
+/* The spaces of the first line of a title are not those of its others: ::before has them from the line it stands in. */
+#lab-projection .lab-page.lab-pdf .ProseMirror p.pdf-run::before{content:attr(data-run);white-space:pre;line-height:0;font-family:var(--pdf-run);margin-right:var(--pdf-run-gap)}
+#lab-projection .lab-page.lab-pdf .ProseMirror p.pdf-run::first-line{word-spacing:var(--pdf-run-first)}
+
+/* What the template makes: pictures of the pages of the last PDF; before the first compile its chip and one sentence. */
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-pictured>.lab-paper-chip{position:absolute;inset:0;width:100%;height:100%;opacity:0;z-index:1;border:0}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-pictured:focus-within{outline:2px solid var(--accent);outline-offset:3px}
+#lab-projection .lab-page.lab-pdf .pdf-shot{position:absolute;pointer-events:none;overflow:hidden}
+#lab-projection .lab-page.lab-pdf .pdf-shot canvas{position:absolute;left:0;top:0;width:100%;height:100%;background:none}
+:root:not([data-theme=light]) .pdf-shot>canvas.pdf-shot-page{filter:invert(.88) hue-rotate(180deg)}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-waiting::after{content:attr(data-pdf-note)/"";display:block;margin-top:6px;font:12px/1.4 "Segoe UI",sans-serif;color:var(--muted)}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-pictured[data-pdf-note]::after{content:attr(data-pdf-note)/"";position:absolute;z-index:2;left:0;top:-22px;padding:1px 8px;border-radius:3px;font:11px/1.5 "Segoe UI",sans-serif;color:var(--muted);background:var(--panel);pointer-events:none}
+/* Before the first compile every page that will come is an empty sheet with one sentence. */
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-many{position:relative;box-sizing:border-box;padding-top:var(--pdf-top)}
+#lab-projection .lab-page.lab-pdf .pdf-blank{position:absolute;left:0;font:12px/1.4 "Segoe UI",sans-serif;color:var(--muted)}
+#lab-projection .lab-page.lab-pdf .pdf-blank::before{content:attr(data-text)/""}
+/* A strip between the lines of the text says in the margin what it is, so that no line is covered. */
+#lab-projection .lab-page.lab-pdf .pdf-block:is(:hover,:focus-within){outline:1px solid color-mix(in oklab,var(--muted) 45%,transparent);outline-offset:0}
+#lab-projection .lab-page.lab-pdf .pdf-block:focus-within{outline:2px solid var(--accent)}
+#lab-projection .lab-page.lab-pdf .pdf-block:is(:hover,:focus-within)::before{content:"🔒 Upravuje se v\a0LaTeXu"/"";position:absolute;right:calc(100% + 10px);top:0;width:92px;font:11px/1.35 "Segoe UI",sans-serif;color:var(--muted);text-align:right;pointer-events:none;z-index:2}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-block[data-pdf-note]::after{left:auto;right:calc(100% + 10px);top:0;width:92px;padding:0;background:none;font:11px/1.35 "Segoe UI",sans-serif;text-align:right}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-block[data-pdf-note]:is(:hover,:focus-within)::after{top:34px}
+/* Under a text on the same sheet there is no free place above the picture either. */
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-pictured.pdf-under-text[data-pdf-note]::after{left:auto;right:calc(100% + 10px);top:0;width:80px;padding:0;background:none;font:11px/1.35 "Segoe UI",sans-serif;text-align:right}
+#ws-page{white-space:nowrap}

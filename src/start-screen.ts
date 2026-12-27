@@ -3,6 +3,7 @@
 // first start (or after "Ukázka"), the welcome with the typing demo and "Začít".
 import { faculties } from "./semester-form";
 import { startWelcomeDemo, stopWelcomeDemo } from "./welcome-demo";
+import { templateCardTitle } from "./ux-texts";
 import {
   aboutFilled, firstName, readAbout, readRecent, shownRecent, splitPath, toggleStar, whenOpened, writeAbout, writeRecent,
   type AboutMe, type RecentEntry,
@@ -33,7 +34,7 @@ const LOOKS: Record<string, string> = {
 export const START_CARDS = [
   { id: "tul-thesis", name: "Závěrečná práce", detail: "Bakalářská nebo diplomová", look: "thesis", word: true },
   { id: "tul-semester", name: "Semestrální práce", detail: "Titulní strana, kapitoly, literatura", look: "semester", word: true },
-  { id: "tul-presentation", name: "Prezentace", detail: "Snímky 16 : 9", look: "slides", word: false },
+  { id: "tul-presentation", name: "Prezentace", detail: "Snímky 16 : 9", look: "slides", word: true },
   { id: "tul-poster", name: "Poster", detail: "A1 na výšku · ve vývoji", look: "poster", word: false },
   { id: "blank", name: "Prázdný dokument", detail: "Bez univerzitní šablony", look: "blank", word: true },
 ] as const;
@@ -46,7 +47,7 @@ function renderCards() {
     button.type = "button";
     button.className = "start-card";
     button.dataset.template = card.id;
-    button.title = `Nový dokument ze šablony ${card.name}` + (card.word ? " · píše se i ve Word režimu" : " · píše se v LaTeX a Hybrid režimu");
+    button.title = templateCardTitle(card.name, card.word);
     button.innerHTML = `<span class="start-thumb${card.look === "slides" ? " wide" : ""}">${LOOKS[card.look]}</span>`;
     const name = document.createElement("span"); name.className = "start-card-name"; name.textContent = card.name;
     const detail = document.createElement("span"); detail.className = "start-card-detail"; detail.textContent = card.detail;

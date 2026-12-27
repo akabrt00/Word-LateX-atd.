@@ -101,7 +101,7 @@ export function encodeValue(name: string, text: string): string {
   return Array.from(text).map(c => ESCAPED[c] ?? c).join("");
 }
 /** The inside of {…} or "…", a bare number, or null for anything else (a macro, a concatenation). */
-function inside(raw: string): string | null {
+export function inside(raw: string): string | null {
   if (/^\d+$/u.test(raw)) return raw;
   if (raw[0] === "{" && group(raw, 0) === raw.length) return raw.slice(1, -1);
   if (/^"[^"#]*"$/u.test(raw)) return raw.slice(1, -1);
@@ -136,7 +136,7 @@ export function showValue(raw: string): string {
 export const rawField = (entry: BibEntry, ...names: string[]) => names.map(n => entry.fields.find(f => f.name === n)).find(Boolean) ?? null;
 const shown = (entry: BibEntry, ...names: string[]) => { const f = rawField(entry, ...names); return f ? showValue(f.raw) : ""; };
 /** The names of a person field, split at the word "and" outside braces. */
-function names(raw: string): string[] {
+export function names(raw: string): string[] {
   const body = (inside(raw) ?? raw).replace(/\s+/gu, " ").trim(), out: string[] = [];
   let depth = 0, start = 0;
   for (let i = 0; i < body.length; i++) {

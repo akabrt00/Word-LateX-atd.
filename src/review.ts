@@ -7,6 +7,7 @@ import { view } from "./editor";
 import { openFile, revealLine } from "./project";
 import { NoteItem, refreshIndex, scanNotes } from "./texindex";
 import { applyResolution } from "./track";
+import { reviewMarks } from "./track-edit";
 import { authorColor, scanMarks, type Mark } from "./trackmarkup";
 
 const panel = $("review-panel");
@@ -87,9 +88,8 @@ export async function renderReview() {
     const text = file === current && !$("editor").hidden
       ? view.state.doc.toString()
       : await invoke<string>("read_file", { root, rel: file }).catch(() => "");
-    const marks = scanMarks(text);
-    // marks inside marks are settled with the one that holds them
-    const outer = marks.filter((m) => !marks.some((o) => o !== m && o.from <= m.from && o.to >= m.to));
+    // marks inside a change are settled with it, inside a comment on their own; none in verbatim text or % comments
+    const outer = reviewMarks(text);
     const notes = scanNotes(text);
     if (outer.length || notes.length) found.push({ file, text, marks: outer, notes });
   }

@@ -1,0 +1,250 @@
+/* WORD-WYSIWYG-001: the page of Word mode set like the PDF. Every rule needs .lab-pdf, which page-look.ts puts on the page
+   only while the look is on; fonts, sizes and lengths of the paper come from there (#lab-pdf-rules). */
+#lab-projection .lab-page.lab-pdf{--pdf-heading:var(--pdf-title);color:#000;max-width:none;margin-left:auto;margin-right:auto;text-rendering:geometricPrecision;font-kerning:normal}
+:root:not([data-theme=light]) #lab-projection .lab-page.lab-pdf{color:var(--fg);--pdf-heading:color-mix(in oklab,var(--pdf-title) 45%,var(--fg));--pdf-mark:oklch(from var(--pdf-link) max(l,.84) c h)}
+:root[data-theme=light] #lab-projection .lab-page.lab-pdf{--pdf-mark:var(--pdf-link)}
+#rb-panel-view .rb-off{opacity:.6}
+/* With „reduced motion“ the app gives every element a transition of 0.01 ms, and a size read right after a change is then still the old one. */
+#lab-projection .lab-page.lab-pdf,#lab-projection .lab-page.lab-pdf *{transition:none!important}
+
+/* The app adds nothing to the height of the text: cards, editors and their frames are only a colour over the page. */
+#lab-projection .lab-page.lab-pdf :is(.lab-object,.lab-object[data-object]){margin:0;padding:0;border:0}
+#lab-projection .lab-page.lab-pdf .lab-object .ProseMirror,#lab-projection .lab-page.lab-pdf .lab-object .ProseMirror:focus{font:inherit;line-height:inherit;min-height:0;padding:0;border:0;white-space:pre;word-spacing:0;letter-spacing:0;font-variant-ligatures:common-ligatures}
+#lab-projection .lab-page.lab-pdf .lab-object>.lab-source-link{position:absolute;left:100%;right:auto;bottom:auto;top:0;margin:0;z-index:4;background:var(--panel);font:11px/1.3 "Segoe UI",sans-serif;white-space:nowrap}
+#lab-projection .lab-page.lab-pdf .lab-object:not(:hover,:focus-within)>.lab-source-link{pointer-events:none}
+#lab-projection .lab-page.lab-pdf .lab-obj-note{position:absolute;z-index:4;top:100%;left:0;right:0;margin:0;visibility:hidden;font:11px/1.4 "Segoe UI",sans-serif;background:var(--panel);padding:2px 8px;pointer-events:none}
+#lab-projection .lab-page.lab-pdf .lab-object:hover>.lab-obj-note{visibility:visible}
+#lab-projection .lab-page.lab-pdf .lab-obj-tools{font-family:"Segoe UI",sans-serif;line-height:1.4}
+/* Protected parts keep their chips, in the letters of the app; the name of an environment stands in the margin. */
+#lab-projection .lab-page.lab-pdf .lab-paper-chip{margin:0}
+#lab-projection .lab-page.lab-pdf .lab-paper-title:not(.pdf-front){height:0;margin-top:0!important}
+#lab-projection .lab-page.lab-pdf .lab-paper-title:not(.pdf-front) .lab-paper-chip{position:absolute;right:calc(100% + 8px);top:0;width:auto;max-width:112px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:10px/1.4 "Segoe UI",sans-serif;color:var(--muted);text-align:right}
+
+/* Text. A paragraph never wraps by itself; its lines end where page-lines.ts says, as soft line ends of the browser. */
+#lab-projection .lab-page.lab-pdf .ProseMirror :is(p,h1,h2,h3,h4,ul,ol,li){margin:0;padding:0;min-height:0;font-weight:normal;font-style:normal;letter-spacing:0;text-align:left}
+#lab-projection .lab-page.lab-pdf .ProseMirror:focus-visible{outline:none}
+#lab-projection .lab-page.lab-pdf .ProseMirror p{text-indent:var(--pdf-indent);min-height:1lh}
+/* A little more room than the line has, so that rounding never sends its last letter to the next one. */
+#lab-projection .lab-page.lab-pdf .ProseMirror :is(p,h1,h2,h3,h4):not(.pdf-center,.pdf-free){margin-right:-3px;overflow-wrap:normal;word-break:normal}
+#lab-projection .lab-page.lab-pdf .ProseMirror :is(.pdf-flush,li>p,.pdf-caption,.pdf-single){text-indent:0}
+#lab-projection .lab-page.lab-pdf .ProseMirror :is(strong,em,code,.lab-sc){font-weight:normal;font-style:normal;font-variant:normal;font-size:inherit;background:none;padding:0}
+#lab-projection .lab-page.lab-pdf .ProseMirror code{white-space:inherit}
+#lab-projection .lab-page.lab-pdf .ProseMirror u{text-decoration-thickness:.4pt;text-underline-offset:.2em;text-decoration-skip-ink:none}
+#lab-projection .lab-page.lab-pdf .ProseMirror .pdf-quote:not(.pdf-center,.pdf-free,.pdf-single){margin-left:var(--pdf-quote);margin-right:calc(var(--pdf-quote) - 3px)}
+#lab-projection .lab-page.lab-pdf .ProseMirror .pdf-center{text-align:center}
+/* The browser lays a paragraph out itself only when a piece of LaTeX in it cannot be measured. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .pdf-free{white-space:pre-wrap;overflow-wrap:break-word;text-align:justify}
+#lab-projection .lab-page.lab-pdf .ProseMirror .pdf-free :is(.lab-raw,.lab-rev){white-space:pre-wrap}
+/* Line ends: a space may hang over the edge, the others get a place to break (U+200B) after them. The hyphen is drawn. */
+.lab-pdf :is(.pdf-s,.pdf-h,.pdf-b,.pdf-space){white-space:pre-wrap}
+.lab-pdf .pdf-h::after{content:"-\200B"/""}
+.lab-pdf .pdf-b::after{content:"\200B"/""}
+.lab-pdf .pdf-r::before{content:"-"/""}
+/* Characters printed as another one: the typed ones keep their places (the caret goes between them), the printed one covers them. */
+.lab-pdf .pdf-c{position:relative;-webkit-text-fill-color:transparent;font-variant-ligatures:none}
+.lab-pdf .pdf-c::before{content:attr(data-shown)/"";position:absolute;left:var(--pdf-shift,0px);top:0;line-height:normal;letter-spacing:var(--pdf-apart,0);text-indent:0;white-space:pre;-webkit-text-fill-color:currentcolor;pointer-events:none}
+
+/* Headings: the number is drawn, a title of more lines hangs behind it. */
+#lab-projection .lab-page.lab-pdf .ProseMirror :is(h1,h2,h3,h4,.pdf-single)[data-no]{position:relative}
+#lab-projection .lab-page.lab-pdf .ProseMirror [data-no]::before{content:attr(data-no);position:absolute;left:0;top:0;text-indent:0;white-space:pre}
+/* Lists: the label stands before the edge of the text. */
+#lab-projection .lab-page.lab-pdf .ProseMirror :is(ul,ol){list-style:none}
+#lab-projection .lab-page.lab-pdf .ProseMirror li{position:relative;display:block;--pdf-mark-down:0px}
+#lab-projection .lab-page.lab-pdf .ProseMirror li::before{content:attr(data-label);position:absolute;right:calc(100% + var(--pdf-sep));top:var(--pdf-mark-down);margin:0;padding:0;background:none;color:inherit;font-size:inherit;text-indent:0;white-space:pre}
+#lab-projection .lab-page.lab-pdf .ProseMirror li>p:first-child{display:block}
+#lab-projection .lab-page.lab-pdf .ProseMirror li.pdf-described::before{right:auto;left:calc(-1*var(--pdf-from,0px))}
+
+#lab-projection .lab-page.lab-pdf .ProseMirror li.lab-labelled::before{color:inherit;font-weight:normal;opacity:1;border:0}
+
+/* Superscripts, subscripts and marks of footnotes do not move the lines apart. */
+#lab-projection .lab-page.lab-pdf :is(sup,sub){position:relative;vertical-align:baseline;line-height:0;font-weight:normal;padding:0}
+#lab-projection .lab-page.lab-pdf sup.lab-fn{color:var(--pdf-mark);word-spacing:0}
+#lab-projection .lab-page.lab-pdf[data-look=thesis] .ProseMirror h1{counter-set:lab-fn 0}
+
+/* References, citations and formulas look like the text; a frame shows them under the mouse and with the caret. */
+#lab-projection .lab-page.lab-pdf :is(.lab-ref,.lab-cite):not(.missing){background:none;color:inherit;padding:0;border:0;font-weight:normal}
+#lab-projection .lab-page.lab-pdf :is(.lab-ref,.lab-cite).missing{padding:0;font-weight:normal}
+#lab-projection .lab-page.lab-pdf :is(.lab-ref .lab-num,.lab-ref[data-form=number]):not(.missing){color:var(--pdf-mark);background:none;border:0;padding:0}
+#lab-projection .lab-page.lab-pdf .lab-ref{white-space:pre}
+#lab-projection .lab-page.lab-pdf .lab-math{padding:0;white-space:nowrap}
+/* Not the spaces of the line: TeX does not stretch those of \text, and the browser styles a formula at once when all have the same. */
+#lab-projection .lab-page.lab-pdf .katex{word-spacing:0}
+/* TeX moves lines apart only when a formula would touch the line above or below; the browser would do so sooner. */
+#lab-projection .lab-page.lab-pdf :is(.lab-math,.lab-eq,.pdf-note-math) .katex{line-height:0}
+#lab-projection .lab-page.lab-pdf :is(.lab-math,.pdf-note-math,.pdf-math:not(.pdf-display)) .katex-html>.katex-base{margin-top:var(--pdf-up,-.1em);margin-bottom:var(--pdf-down,-.12em)}
+#lab-projection .lab-page.lab-pdf :is(.lab-ref,.lab-cite,.lab-math,.lab-fn):is(:hover,.ProseMirror-selectednode){outline:1px solid var(--accent);outline-offset:1px;background:color-mix(in srgb,var(--accent) 12%,transparent)}
+#lab-projection .lab-page.lab-pdf .katex,.pdf-measure .katex{font-size:.98em}
+/* KaTeX has the letters drawn for 10 pt; those TeX takes for 12 pt are narrower and those for indices wider. */
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .katex .katex-sizing.reset-size6.size3{letter-spacing:.012em}
+/* A formula of the text as wide as TeX has it (page-math.ts): 1.2 pt beside a fraction, 0.5 pt behind an index, the spaces of 12 pt and
+   not those of 11.76 pt. Only the spaces of the line itself stretch with it. */
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .pdf-w{letter-spacing:var(--pdf-w)}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .nulldelimiter{width:.10204em}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .vlist>span[style*="margin-right:0.05em"]{margin-right:.04252em!important}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .vlist>span[style*="margin-right:0.0714em"]{margin-right:.06074em!important}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .sqrt .mord[style*="padding-left:0.833em"]{padding-left:.85034em!important}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .sqrt .mord[style*="padding-left:1em"]{padding-left:var(--pdf-root)!important}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .mspace[style*=":0.1667em"]{margin-right:.17007em!important}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .mspace[style*="0.2778em"]{margin-right:.28345em!important}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .mspace[style*="0.2222em"]{margin-right:.22676em!important}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .mspace[style*=":0.1952em"]{margin-right:.1721em!important}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .mspace[style*=":1em"]{margin-right:var(--pdf-quad)!important}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .mspace[style*=":2em"]{margin-right:calc(2*var(--pdf-quad))!important}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .mspace:not([style]):not(.nobreak:empty){letter-spacing:var(--pdf-blank)}
+/* Words in a formula are in the letters of the text (12 pt, in an index 8), a bracket around indices is that of the text. */
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .pdf-rm{font-family:var(--pdf-rm0);font-size:1.02041em;font-kerning:none;font-variant-ligatures:none}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .pdf-rm.pdf-rm1{font-family:var(--pdf-rm1);font-size:.97182em}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .pdf-it{font-family:var(--pdf-it);font-size:1.02041em;font-style:normal;font-kerning:none;font-variant-ligatures:none}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .pdf-fit .delimsizing.pdf-small{font-family:lab-formula,KaTeX_Main}
+#lab-projection .lab-page.lab-pdf .pdf-fit .katex-base>.mspace[style*="0.2778em"]{margin-right:calc(.28345em + var(--pdf-rel,0px))!important}
+#lab-projection .lab-page.lab-pdf .pdf-fit .katex-base>.mspace[style*="0.2222em"]{margin-right:calc(.22676em + var(--pdf-bin,0px))!important}
+#lab-projection .lab-page.lab-pdf .pdf-fit .katex-base>.mspace:not([style]){word-spacing:var(--pdf-word,0px)}
+/* The letters of KaTeX without the weight TeX does not have (page-look.ts, LIGHTER); the indices are heavier in TeX as well. */
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .katex,:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .katex :is(.textrm,.mainrm){font-family:lab-formula,KaTeX_Main,math,"Times New Roman",serif}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .katex .mathnormal{font-family:lab-formula-italic,KaTeX_Math}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .katex .katex-sizing.reset-size6:is(.size1,.size3),:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .katex .katex-sizing.reset-size6:is(.size1,.size3) :is(.textrm,.mainrm){font-family:KaTeX_Main,math,"Times New Roman",serif}
+:is(#lab-projection .lab-page.lab-pdf,.pdf-measure) .katex .katex-sizing.reset-size6:is(.size1,.size3) .mathnormal{font-family:KaTeX_Math}
+.pdf-measure{position:absolute;left:0;top:0;visibility:hidden;white-space:nowrap;contain:layout style;text-rendering:geometricPrecision}
+.pdf-measure>span{position:absolute;left:0;top:0}
+/* LaTeX inside a sentence: in the letters of the text, on the grey of protected parts. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw{font:inherit;padding:0;border-radius:2px;white-space:pre;color:inherit}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw[data-raw-ref]{background:none}
+#lab-projection .lab-page.lab-pdf .pdf-ink{color:var(--pdf-mark)}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-zero{display:inline-block;width:0;height:1em;overflow:visible;font-size:0;background:none;position:relative;vertical-align:baseline}
+#lab-projection .lab-page.lab-pdf .lab-object:is(:hover,:focus-within) .lab-raw.pdf-zero::after{content:"";position:absolute;left:-1px;top:-.8rem;width:2px;height:.9rem;background:var(--lock-line,#b4b4c0)}
+.lab-pdf .pdf-dots{letter-spacing:var(--pdf-space)}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-space{white-space:pre-wrap;font-size:0;background:none}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-space::before{content:" ";font-size:var(--pdf-size,calc(12*96px/72.27))}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-thin{display:inline-block;overflow:hidden;color:transparent;background:none;height:.7em;vertical-align:baseline;line-height:1;width:max(0px,var(--pdf-space));margin-right:min(0px,var(--pdf-space))}
+/* \hspace where a line ends is gone; the line may end at its place. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-thin.pdf-lost{display:inline;margin:0;font-size:0;white-space:pre-wrap}
+/* \vspace in a line: the space under it. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-zero.pdf-drop{line-height:0;margin-bottom:var(--pdf-drop)}
+/* Comments and tracked changes: colours and lines only, as wide as their text. The bubble hangs above it. */
+#lab-projection .lab-page.lab-pdf .ProseMirror :is(.lab-rev-added,.lab-rev-note){padding:0;border-radius:0;border-bottom:0}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-rev-note{box-shadow:0 2px #f0b429}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-rev{white-space:pre}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-rev-replaced ins{margin:0}
+/* The author's initials behind a change (page-lines.ts, signsOf). A line may end at the hyphen or the space the change ends with, then they open the next one. */
+#lab-projection .lab-page.lab-pdf [data-by]::after{content:attr(data-by)/"";display:inline-block;position:relative;top:calc(-1*var(--pdf-by-up));margin-right:calc(.5*96px/72.27);font:normal var(--pdf-by-size)/0 var(--pdf-by);letter-spacing:0;word-spacing:0;text-indent:0;white-space:pre;-webkit-text-fill-color:currentcolor;pointer-events:none}
+#lab-projection .lab-page.lab-pdf .pdf-b[data-by]::after{content:"\200B" attr(data-by)/""}
+#lab-projection .lab-page.lab-pdf .lab-rev-deleted[data-by]::after{color:var(--err)}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-math{white-space:nowrap}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-math .katex{line-height:0}
+/* A formula on lines of its own inside an item (paragraphs are 3 px wider than the text). The editor puts an empty line beside a piece
+   that begins or ends a paragraph; the PDF has none. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-display{display:block;box-sizing:content-box;clear:both;position:relative;margin-right:3px;padding:0;text-align:center;background:none}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-numbered::after{content:"(" attr(data-live) ")";position:absolute;right:0;top:var(--pdf-tag)}
+/* Beside a piece that stands in a line it stays: nothing else there can hold the caret. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .ProseMirror-separator:has(+.pdf-display):not([contenteditable="false"]:not(.pdf-display,.pdf-para,.pdf-below-text,.pdf-break,.pdf-float-in,.ProseMirror-widget)+*),#lab-projection .lab-page.lab-pdf .ProseMirror .pdf-display+.ProseMirror-separator:not(:has(+[contenteditable="false"]:not(.pdf-display,.pdf-para,.pdf-below-text,.pdf-break,.pdf-float-in,.ProseMirror-widget))),#lab-projection .lab-page.lab-pdf .ProseMirror .pdf-display+.ProseMirror-separator+.ProseMirror-trailingBreak{display:none!important}
+/* The spaces of code are as wide as its letters, whatever the other spaces of the line do. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-code,#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-code .pdf-cut{word-spacing:0!important}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-colored{color:var(--pdf-color);background:none}
+/* A page break of the author takes no place in the text; its name stands in the margin. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-break{display:inline-block;width:0;font-size:0;background:none;position:absolute;left:0}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-break::before{content:"Konec stránky"/"";position:absolute;right:8px;top:2px;font:10px/1.4 "Segoe UI",sans-serif;color:var(--muted);text-indent:0;white-space:nowrap}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-par::before{content:"";display:block}
+/* A figure or a table in an item: LaTeX chooses its place, so it takes none in the text and stands small in the margin. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-float-in{position:absolute;right:calc(100% + var(--pdf-out,0px) + 8px);box-sizing:border-box;width:var(--pdf-side,90px);padding:3px 4px;border:1px solid var(--lock-line,#b4b4c0);border-radius:3px;font:10px/1.35 "Segoe UI",sans-serif;color:var(--muted);text-align:center;text-indent:0;white-space:normal;background:var(--panel)}
+#lab-projection .lab-page.lab-pdf .ProseMirror .pdf-float-in>img.lab-fig-img{display:block;max-width:100%;max-height:64px;margin:0 auto 2px;border:0}
+#lab-projection .lab-page.lab-pdf .ProseMirror .pdf-float-in>[hidden]{display:none}
+/* With [H] or [h] it stands between the lines, as large as in the PDF. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-figure-in{white-space:normal;margin-left:calc(-1*var(--pdf-out,0px));text-indent:0}
+#lab-projection .lab-page.lab-pdf .pdf-live-num[data-live]::before{content:" " attr(data-live)}
+#lab-projection .lab-page.lab-pdf .ProseMirror .pdf-figure-in>img.lab-fig-img{display:block;position:relative;left:var(--pdf-aside,0px);width:var(--pdf-w);height:var(--pdf-h);max-width:none;margin:0 auto var(--pdf-cap);border:0;image-orientation:none}
+#lab-projection .lab-page.lab-pdf .ProseMirror .pdf-figure-in>[hidden]{display:none}
+/* A picture in a line of an item. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-inset{display:inline-block;border-radius:0;vertical-align:baseline;overflow:hidden;padding:0;background:none;text-indent:0}
+#lab-projection .lab-page.lab-pdf .ProseMirror .pdf-inset>img.lab-fig-img{display:block;width:100%;height:100%;max-width:none;margin:0;border:0;image-orientation:none}
+#lab-projection .lab-page.lab-pdf .ProseMirror .pdf-inset>[hidden]{display:none}
+/* A locked part of an item that is more than a text: a box with its words, never the look of the PDF. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-locked{white-space:normal;padding:1px 6px;font:12px/1.4 "Segoe UI",sans-serif;text-align:left}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-below-text{display:block;margin:4px 3px 4px 0}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-para{display:block;padding:0;background:none}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-para::before{content:none}
+/* The caret beside a formula without a text there (word-compose.ts, linePlugin): on a line of its own over the end of the formula or over the empty line above it. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-display:has(+.lab-line-caret){margin-bottom:-1lh!important}
+#lab-projection .lab-page.lab-pdf .ProseMirror :is(.lab-caret-before,.lab-caret-before+.ProseMirror-separator)+.lab-raw.pdf-display{margin-top:-1lh}
+#lab-projection .lab-page.lab-pdf .ProseMirror img.lab-line-caret.lab-caret-behind{margin-left:calc(100% - 6px)!important}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-caret-before:not(.pdf-zero+*)+.ProseMirror-separator+.lab-raw.pdf-display{margin-top:-1lh!important}
+/* A footnote with LaTeX in it shows its mark; its text is under the page. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-foot{font-size:0;line-height:0;background:none;counter-increment:lab-fn}
+/* Behind LaTeX the page cannot read its number is not known before the next compile (page-look.ts, numberNotes). */
+#lab-projection .lab-page.lab-pdf sup.lab-fn[data-no]{counter-increment:none}
+#lab-projection .lab-page.lab-pdf sup.lab-fn[data-no]::before{content:attr(data-no)}
+#lab-projection .lab-page.lab-pdf :is(sup.lab-fn,.lab-raw.pdf-foot)[data-unsure]::before{content:"?"!important}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-foot::before{content:counter(lab-fn);position:relative;line-height:0;text-indent:0;word-spacing:0;color:var(--pdf-mark)}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-link:not(:hover,.ProseMirror-selectednode){background:none;color:var(--pdf-mark)}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-rev-comment.pdf-note{display:inline-block;width:0;height:0;vertical-align:baseline;text-indent:0}
+/* The bubble stands in the margin beside its line, where Word has it, and only a dot above the letters marks its place: it has no
+   left or top of its own, so it is in the height of the line. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-rev-comment.pdf-note::before{content:""/"";position:absolute;width:5px;height:5px;margin:-1.05em 0 0 -2.5px;border-radius:50%;background:#f0b429}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-rev-comment .lab-rev-bubble{position:absolute;left:calc(100% + 8px);margin-top:-12px;z-index:2;font:10px/1.3 "Segoe UI",sans-serif;word-spacing:0;white-space:pre}
+
+/* A protected paragraph set as in the PDF. Its button lies over it unseen, so the mouse, the keyboard and a screen reader find what
+   they always did; under the mouse and with the focus the margin says that it is edited in LaTeX. */
+#lab-projection .lab-page.lab-pdf .pdf-locked-card{position:relative}
+#lab-projection .lab-page.lab-pdf .pdf-locked .lab-eq{cursor:inherit}
+/* A picture without a figure, in the size the source gives it: LaTeX does not turn it as the camera says, and lets it stick out. */
+#lab-projection .lab-page.lab-pdf .pdf-locked-picture{overflow:hidden}
+#lab-projection .lab-page.lab-pdf .lab-object .pdf-locked-picture img.lab-fig-img{margin:0;max-width:none;image-orientation:none}
+#lab-projection .lab-page.lab-pdf .pdf-locked-card>.lab-paper-chip{position:absolute;inset:0;width:100%;max-width:none;height:100%;padding:0;border:0;opacity:0;z-index:1}
+#lab-projection .lab-page.lab-pdf .pdf-locked-card:is(:hover,:focus-within){outline:1px solid color-mix(in oklab,var(--muted) 45%,transparent);outline-offset:3px;border-radius:2px}
+#lab-projection .lab-page.lab-pdf .pdf-locked-card:focus-within{outline:2px solid var(--accent)}
+#lab-projection .lab-page.lab-pdf .pdf-locked-card:is(:hover,:focus-within)::before{content:"🔒 Upravuje se v\a0LaTeXu"/"";position:absolute;right:calc(100% + 10px);top:0;width:92px;font:11px/1.35 "Segoe UI",sans-serif;color:var(--muted);text-align:right;pointer-events:none}
+
+/* Pictures, tables, formulas. */
+#lab-projection .lab-page.lab-pdf .lab-object img.lab-fig-img{margin:0 auto;position:relative;left:var(--pdf-aside,0px)}
+#lab-projection .lab-page.lab-pdf .lab-object img.lab-fig-img.pdf-sized{width:var(--pdf-w);height:var(--pdf-h,auto)}
+#lab-projection .lab-page.lab-pdf .lab-fig-parts.pdf-fill{justify-content:space-between}
+#lab-projection .lab-page.lab-pdf .lab-fig-parts{flex-wrap:nowrap;gap:1em}
+#lab-projection .lab-page.lab-pdf .lab-fig-part{min-width:0;flex:0 1 var(--pdf-part,40%)}
+#lab-projection .lab-page.lab-pdf .lab-cap{display:table;margin:0 auto;font-size:inherit;color:inherit;text-align:justify}
+#lab-projection .lab-page.lab-pdf .lab-cap::before,#lab-projection .lab-page.lab-pdf :is(.lab-cap-num,.lab-part-num){font-weight:normal}
+#lab-projection .lab-page.lab-pdf .lab-cap :is(.lab-cap-text,.lab-cap-locked){padding:0;border:0;color:inherit}
+#lab-projection .lab-page.lab-pdf .lab-cap:has(.lab-cap-rich){display:block;position:relative}
+#lab-projection .lab-page.lab-pdf .lab-cap:has(.lab-cap-rich)::before{content:none}
+#lab-projection .lab-page.lab-pdf .lab-cap:has(.lab-cap-rich)>:is(.lab-cap-num,.lab-part-num){position:absolute;left:-14px;top:0;width:8px;height:1lh;overflow:hidden;opacity:0}
+#lab-projection .lab-page.lab-pdf .lab-cap-rich{display:block;border:0;padding:0}
+#lab-projection .lab-page.lab-pdf .lab-cap-rich .pdf-caption::before{content:attr(data-caption);white-space:pre;word-spacing:var(--pdf-lead,0)}
+#lab-projection .lab-page.lab-pdf .lab-cap-rich .pdf-caption.pdf-one{text-align:center}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-below{display:flex;flex-direction:column}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-below>.lab-cap{order:2}
+#lab-projection .lab-page.lab-pdf .lab-table{margin:0 auto;font-size:inherit;line-height:inherit}
+#lab-projection .lab-page.lab-pdf .lab-cap+.lab-foreign-table{margin-top:calc((var(--pdf-under-cap,0px) + var(--pdf-low,0px)) / var(--pdf-scale,1))}
+#lab-projection .lab-page.lab-pdf .lab-table :is(td,th){position:relative;box-sizing:content-box;min-width:0;border:solid currentcolor;border-width:0 var(--pdf-rule);--pdf-r1:var(--pdf-rule);background:none;font-weight:normal;white-space:pre;vertical-align:baseline}
+/* A border would take a whole point of the screen, the rules of the PDF take .4 pt: they are drawn over the edge of their row, which has that space. */
+#lab-projection .lab-page.lab-pdf .lab-table :is(td,th)::before{content:"";position:absolute;left:0;right:0;top:0;border-top:var(--pdf-r1,0px) solid;pointer-events:none}
+#lab-projection .lab-page.lab-pdf .lab-table :is(td,th)::after{content:"";position:absolute;left:0;right:0;bottom:0;border-top:var(--pdf-r2,0px) solid;pointer-events:none}
+#lab-projection .lab-page.lab-pdf .lab-table:not(.lab-foreign-table) tr:last-child>*{--pdf-r2:var(--pdf-rule)}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table :is(td,th){border:0 solid currentcolor;--pdf-r1:0px}
+#lab-projection .lab-page.lab-pdf .pdf-bare .lab-foreign-table{margin-left:calc(var(--pdf-bare) / var(--pdf-scale,1))}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-top{--pdf-r1:var(--pdf-rule)}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-bottom{--pdf-r2:var(--pdf-rule)}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-left{border-left-width:var(--pdf-rule)}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-right{border-right-width:var(--pdf-rule)}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-wide{white-space:pre-wrap;overflow-wrap:break-word}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-cell-laid{white-space:pre}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table td:not(.pdf-cell-laid) .pdf-note-end::after{content:none}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table td:not(.pdf-cell-laid)>span{word-spacing:0!important;letter-spacing:0!important}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-tight-left{padding-left:0}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-tight-right{padding-right:0}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-light{--pdf-r1:.05em}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-light-bottom{--pdf-r2:.05em}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-heavy{--pdf-r1:.08em}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-heavy-bottom{--pdf-r2:.08em}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table td.lab-cell-locked{background:var(--lock-bg,#eeedf3)}
+#lab-projection .lab-page.lab-pdf .lab-eq{padding:0;line-height:inherit;border-radius:0}
+#lab-projection .lab-page.lab-pdf .lab-eq[data-env^=multline] [data-moved]{left:var(--pdf-move,0)}
+#lab-projection .lab-page.lab-pdf .lab-eq[data-env^=multline] .katex-tag{transform:translateY(var(--pdf-move,0))}
+#lab-projection .lab-page.lab-pdf .lab-eq .katex-html::before{content:"";display:inline-block;width:0}
+#lab-projection .lab-page.lab-pdf .lab-eq.numbered::after{right:0;border:0;background:none;color:inherit;padding:0}
+
+/* Notes stay under the text (the sheets come later), in their letters. */
+#lab-projection .lab-page.lab-pdf .lab-footnotes{position:relative;width:auto;margin:var(--pdf-indent) 0 0;padding:6px 0 0;border:0;list-style:none;color:inherit}
+#lab-projection .lab-page.lab-pdf .lab-footnotes::before{content:"";position:absolute;left:0;top:0;width:var(--pdf-rule-width);border-top:var(--pdf-rule) solid}
+#lab-projection .lab-page.lab-pdf .lab-footnotes li{margin:0;text-align:justify}
+#lab-projection .lab-page.lab-pdf .lab-footnotes li::before{content:attr(data-number);position:relative;text-indent:0;line-height:0}
+/* A formula without \label: its number is counted from the text (page-look.ts, dressEquations). */
+#lab-projection .lab-page.lab-pdf .lab-eq.numbered[data-live][data-num="?"]::after{content:"(" attr(data-live) ")"}
+#lab-projection .lab-page.lab-pdf .lab-cap-num[data-live][data-num="?"]::before{content:attr(data-live)}

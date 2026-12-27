@@ -6,13 +6,17 @@ import { decodeList, encodeList, isList } from "./word-lists.ts";
 import { headingCommands } from "./word-headings.ts";
 
 const encoded=new WeakMap<Node,string>();
+/** WORD-SPEED-001: the same text as one piece of memory of its own. A text put together letter by letter is walked letter by
+ *  letter every time it is joined, which for a chapter took longer than everything else here; and a part cut out of a file
+ *  holds the whole file and is slower to go through. join() is what really writes a new text. */
+export const solid=(text:string)=>text.length<2?text:[text.slice(0,1),text.slice(1)].join("");
 
 export function encodeGroup(doc:Node) {
   const parts:string[]=[];
   doc.forEach(block=>{
     let text=encoded.get(block);
     if(text===undefined){
-      if(isList(block)){text=encodeList(block);encoded.set(block,text);parts.push(text);return;}
+      if(isList(block)){text=solid(encodeList(block));encoded.set(block,text);parts.push(text);return;}
       if(block.type!==wordSchema.nodes.paragraph&&block.type!==wordSchema.nodes.heading) throw Error("Neznámý typ bloku.");
       if(block.type===wordSchema.nodes.heading)block.forEach(n=>{if(!n.isText&&n.type!==wordSchema.nodes.raw)throw Error("Nadpis nepřijímá zalomení řádku.");});
       const inline=wordSchema.node("doc",null,[wordSchema.node("paragraph",null,block.content)]);
@@ -21,11 +25,22 @@ export function encodeGroup(doc:Node) {
       if(heading&&!command)throw Error("Neplatná úroveň nadpisu.");
       const body=encodeInline(inline,!heading);
       text=heading?`\\${command}${block.attrs.open}{${body}}${block.attrs.label?labelSource(block.attrs.label,"kap"):""}${block.attrs.tail}`:body;
+      text=solid(text);
       encoded.set(block,text);
     }
     parts.push(text);
   });
   return parts.join("\n\n");
+}
+
+/** LaTeX that breaks a heading, which is written to the contents and the bookmarks as well: a note with more than plain text is such a raw piece. */
+const FRAGILE=/\\(?:footnote(?:mark|text)?|verb\*?|marginpar|url|nolinkurl|begin)(?![A-Za-z@])/u;
+/** Why this paragraph cannot be a heading, or null: a heading would silently lose everything but text and raw LaTeX. */
+export function headingProblem(block:Node):string|null {
+  let breaks=false, objects=false;
+  block.forEach(n=>{if(n.type===wordSchema.nodes.hard_break)breaks=true;else if(!n.isText&&(n.type!==wordSchema.nodes.raw||FRAGILE.test(n.attrs.source as string)))objects=true;});
+  return objects?"Nadpis nepřijímá citaci, odkaz, vzorec ani poznámku. Nejprve je z odstavce odstraňte.":
+    breaks?"Nadpis nepřijímá zalomení řádku. Nejprve ho odstraňte.":null;
 }
 
 export function asGroupNode(block:ProjectedObject) {

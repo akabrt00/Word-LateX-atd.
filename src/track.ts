@@ -4,12 +4,15 @@
 import { Annotation, EditorState, StateField, Transaction, type Extension, type TransactionSpec } from "@codemirror/state";
 import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
-import { $, localKeys, mainFile, root, setStatus } from "./core";
+import { $, localKeys, mainFile, root, setStatus, wordStep } from "./core";
 import { promptInput } from "./palette";
 import { profile } from "./profile";
+import { changeFile } from "./external-write";
 import { activeEditor } from "./split";
 import { openTabs } from "./tabs";
-import { addedBodyAt, initials, markAt, preambleEdits, resolve, resolveAll, scanMarks, untrackableReason, type Mark } from "./trackmarkup";
+import { commentEdit, resolutionEdit, resolveFileEdits, trackEdit, type TrackReason } from "./track-edit";
+import { changesFinal, initials, markAt, preambleEdits, preambleParts, scanMarks, type Mark } from "./trackmarkup";
+import { checkNote } from "./word-review";
 
 /** Tracking on or off (a project setting, set by settings.ts), and who is writing. A view that
  *  asks for the reviewer's name itself sets `author`, so the marks and the preamble use the same id. */
@@ -18,89 +21,46 @@ export const author = () => trackPrefs.author ?? { id: initials(profile.name), n
 
 /** Edits that insert whole blocks (an imported chapter's \input, an environment, a heading) or
  *  would otherwise break a mark go in untracked; this tells the author why. */
-const UNTRACKED: Record<string, string> = {
-  paragraph: "Not tracked: a change across paragraphs can't be marked in LaTeX",
-  structure: "Not tracked: an \\input, environment or heading can't go inside a change mark",
-  comment: "Not tracked: a % comment would hide the end of the change mark",
-  braces: "Not tracked: unbalanced braces would break the change mark",
+const WHY: Record<TrackReason, string> = {
+  paragraph: "a change across paragraphs can't be marked in LaTeX",
+  structure: "an \\input, environment or heading can't go inside a mark",
+  comment: "a % comment would hide the end of the mark",
+  braces: "unbalanced braces would break the mark",
+  command: "a mark can't start or end inside a command name",
+  key: "a label, citation key, file name or length can't hold a mark",
+  verbatim: "verbatim text would print the mark",
+  commented: "text in a % comment isn't part of the paper",
+  markup: "the edit cuts through a change or comment mark",
+  fragile: "a footnote, citation, reference or label can't be struck out or highlighted in LaTeX",
+  preamble: "the preamble can't hold marks",
 };
-const untracked = (reason: string) => queueMicrotask(() => setStatus(UNTRACKED[reason] ?? UNTRACKED.structure));
+const untracked = (reason: TrackReason) => queueMicrotask(() => setStatus(`Not tracked: ${WHY[reason]}`));
 
 /** Marks transactions this module made, so they aren't tracked themselves. */
 const own = Annotation.define<boolean>();
 
 // ---------- tracking ----------
-const MARKUP = /\\(added|deleted|replaced|comment|highlight)(?![a-zA-Z])|[{}]/;
-
 const tracker = EditorState.transactionFilter.of((tr): Transaction | TransactionSpec | readonly TransactionSpec[] => {
   if (!trackPrefs.on || !tr.docChanged || tr.annotation(own)) return tr;
   // typing, deleting, pasting, completing: what the author writes. Not the TikZ canvas or drags.
   if (!(tr.isUserEvent("input") || tr.isUserEvent("delete")) || tr.isUserEvent("input.tikz") || tr.isUserEvent("input.drag")) return tr;
   // WORD-REV-002: a paragraph patch of Word mode is tracked there already (word-track.ts), never wrapped again here.
-  if (tr.isUserEvent("input.type.word")) return tr;
+  if (tr.isUserEvent("input.type.word") || tr.annotation(wordStep)) return tr;
   const changes: { from: number; to: number; text: string }[] = [];
   tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => changes.push({ from: fromA, to: toA, text: inserted.toString() }));
   if (changes.length !== 1) return tr; // several cursors: left as typed
   const { from, to, text } = changes[0];
-  const doc = tr.startState.doc.toString();
-  const begin = doc.indexOf("\\begin{document}");
-  if (begin >= 0 && from < begin) return tr; // the preamble isn't tracked
-  const removed = doc.slice(from, to);
-  if (MARKUP.test(removed)) return tr; // cutting through marks: left as it is, so nothing breaks
-  const marks = scanMarks(doc);
-  const { id } = author();
-  const open = (kind: string) => `\\${kind}[id=${id}]{`;
-  const spec = (insertAt: number, removeTo: number, insert: string, cursor: number): TransactionSpec => ({
-    changes: { from: insertAt, to: removeTo, insert },
-    selection: { anchor: cursor },
+  const head = tr.newSelection.main.head - from;
+  const caret = head >= 0 && head <= text.length ? head : text.length;
+  const { reason, edit } = trackEdit(tr.startState.doc.toString(), from, to, text, author().id, { backward: tr.isUserEvent("delete.backward"), caret });
+  if (reason) untracked(reason);
+  if (!edit) return tr;
+  return {
+    changes: { from: edit.from, to: edit.to, insert: edit.insert },
+    selection: { anchor: edit.cursor },
     annotations: [own.of(true), Transaction.userEvent.of(tr.annotation(Transaction.userEvent) ?? "input")],
     scrollIntoView: true,
-  });
-
-  // inside one's own insertion, an edit is just an edit; a block typed or pasted there splits it,
-  // so the block itself stays outside the mark
-  const inAdded = addedBodyAt(marks, from, id);
-  if (inAdded && to <= inAdded.body[1]) {
-    const reason = untrackableReason(text);
-    if (!reason || reason === "braces") return tr;
-    untracked(reason);
-    const head = open("added");
-    return spec(from, to, `}${text}${head}`, from + 1 + text.length);
-  }
-  // inside a deletion, the text is already gone: leave it alone
-  if (marks.some((m) => m.kind === "deleted" && from >= m.body[0] && to <= m.body[1])) return tr;
-  // a block, or text a mark can't hold: in as it is, untracked
-  const reason = [untrackableReason(text), untrackableReason(removed)].find((r) => r && (r !== "braces" || text.length + removed.length > 1));
-  if (reason) {
-    untracked(reason);
-    return tr;
-  }
-
-  if (!removed) {
-    // typing: right after one's own insertion, it goes on inside it
-    const before = marks.find((m) => m.kind === "added" && m.id === id && m.to === from);
-    if (before) return spec(before.body[1], from, text + "}", before.body[1] + text.length);
-    const head = open("added");
-    return spec(from, from, `${head}${text}}`, from + head.length + text.length);
-  }
-  if (!text) {
-    const backward = tr.isUserEvent("delete.backward");
-    // backspacing into the text before one's own deletion: it joins that deletion
-    const after = marks.find((m) => m.kind === "deleted" && m.id === id && m.from === to);
-    if (after) {
-      const head = doc.slice(after.from, after.body[0]);
-      return spec(from, after.body[0], head + removed, backward ? from : after.to);
-    }
-    // deleting forwards after one's own deletion: it joins that one
-    const before = marks.find((m) => m.kind === "deleted" && m.id === id && m.to === from);
-    if (before) return spec(before.body[1], to, `${removed}}`, backward ? before.from : before.body[1] + removed.length + 1);
-    const block = `${open("deleted")}${removed}}`;
-    return spec(from, to, block, backward ? from : from + block.length);
-  }
-  // replacing a selection: the old text deleted, the new added
-  const deleted = `${open("deleted")}${removed}}`;
-  const head = open("added");
-  return spec(from, to, `${deleted}${head}${text}}`, from + deleted.length + head.length + text.length);
+  };
 });
 
 // ---------- drawing the marks ----------
@@ -136,13 +96,38 @@ export function trackExtension(path: string): Extension {
 }
 
 // ---------- the preamble ----------
-/** Make sure the paper loads `changes` and knows this author; `final` hides the marks in the PDF. */
-export async function ensurePreamble(editor: EditorView, final?: boolean): Promise<boolean> {
+/** The texts the preamble of `paper` reads. A file that is not in the project comes with LaTeX itself. */
+async function readsOf(paper: string, editor: EditorView): Promise<string[]> {
+  const known = new Map<string, string | null>(), here = editor.dom.dataset.path;
+  for (;;) {
+    const missing: string[] = [], parts = preambleParts(paper, (name) => known.get(name) ?? (known.has(name) ? null : (missing.push(name), null)));
+    if (!missing.length) return parts;
+    for (const name of missing) known.set(name, name === here ? editor.state.doc.toString() : await invoke<string>("read_file", { root, rel: name }).catch(() => null));
+  }
+}
+/** Make sure the paper loads `changes` and knows this author; `final` hides the marks in the PDF (a function decides
+ *  it from the paper's text, which may be another file). */
+export async function ensurePreamble(editor: EditorView, final?: boolean | ((paper: string) => boolean)): Promise<boolean> {
   const { id, name } = author();
-  const doc = editor.state.doc.toString();
-  const hidden = final ?? /\\usepackage\[[^\]]*\bfinal\b[^\]]*\]\{changes\}/.test(doc);
+  const applied = (paper: string, edits: [number, string, number][]) =>
+    [...edits].sort((a, b) => b[0] - a[0]).reduce((out, [at, insert, length]) => out.slice(0, at) + insert + out.slice(at + length), paper);
+  // null: `final` can't be set (the paper loads `changes` in one \usepackage with other packages)
+  let others: string[] = [];
+  const prepare = (paper: string) => {
+    const want = typeof final === "function" ? final(paper) : final;
+    const edits = preambleEdits(paper, id, name, want, others);
+    return want === undefined || changesFinal(applied(paper, edits)) === want ? edits : null;
+  };
+  const refused = (file: string) => {
+    setStatus(`Load changes in a \\usepackage of its own in ${file} to show or hide the marks in the PDF`, "err");
+    return false;
+  };
+  let doc = editor.state.doc.toString();
   if (/\\documentclass/.test(doc)) {
-    const edits = preambleEdits(doc, id, name, hidden);
+    others = await readsOf(doc, editor);
+    doc = editor.state.doc.toString(); // written in while the files were read
+    const edits = prepare(doc);
+    if (!edits) return refused(editor.dom.dataset.path || mainFile || "the paper");
     if (edits.length) {
       editor.dispatch({ changes: edits.map(([from, insert, length]) => ({ from, to: from + length, insert })), annotations: own.of(true) });
     }
@@ -153,13 +138,19 @@ export async function ensurePreamble(editor: EditorView, final?: boolean): Promi
     setStatus(`Add \\usepackage{changes} to ${mainFile || "the paper"}'s preamble for the marks to show in the PDF`);
     return false;
   }
-  const paper = await invoke<string>("read_file", { root, rel: mainFile }).catch(() => "");
-  const edits = preambleEdits(paper, id, name, final ?? /\\usepackage\[[^\]]*\bfinal\b/.test(paper));
-  if (!edits.length) return true;
-  let out = paper;
-  for (const [at, insert, length] of [...edits].sort((a, b) => b[0] - a[0])) out = out.slice(0, at) + insert + out.slice(at + length);
-  await invoke("write_file", { root, rel: mainFile, content: out });
-  return true;
+  let blocked = false;
+  try {
+    others = await readsOf(await invoke<string>("read_file", { root, rel: mainFile }), editor);
+    await changeFile(mainFile, (paper) => {
+      const edits = prepare(paper);
+      blocked = !edits;
+      return edits?.length ? applied(paper, edits) : null;
+    });
+  } catch (e) {
+    setStatus(`Couldn't update ${mainFile}: ${e instanceof Error ? e.message : e}`, "err");
+    return false;
+  }
+  return blocked ? refused(mainFile) : true;
 }
 
 // ---------- commands ----------
@@ -176,23 +167,31 @@ const texEditor = (): EditorView | null => {
 export function addComment() {
   const editor = texEditor();
   if (!editor) return;
-  const sel = editor.state.selection.main;
+  // refused before the note is written: the selection itself can't carry a comment
+  const refused = () => {
+    const s = editor.state.selection.main;
+    const { reason } = commentEdit(editor.state.doc.toString(), s.from, s.to, author().id, "x");
+    if (reason) setStatus(`Can't comment here: ${WHY[reason]}`, "err");
+    return !!reason;
+  };
+  if (refused()) return;
   promptInput({
-    placeholder: sel.empty ? "Comment" : "Comment on the selection",
+    placeholder: editor.state.selection.main.empty ? "Comment" : "Comment on the selection",
     hint: "Shown in the margin of the PDF and in the Review panel, with your initials.",
+    validate: checkNote,
     submit: async (text) => {
+      if (refused()) return;
       await ensurePreamble(editor);
-      const { id } = author();
-      const note = text.replace(/[{}]/g, "");
       const s = editor.state.selection.main;
-      const insert = s.empty ? `\\comment[id=${id}]{${note}}` : `\\highlight[id=${id}, comment={${note}}]{${editor.state.sliceDoc(s.from, s.to)}}`;
-      editor.dispatch({ changes: { from: s.from, to: s.to, insert }, annotations: own.of(true), userEvent: "input" });
+      const { reason, edit } = commentEdit(editor.state.doc.toString(), s.from, s.to, author().id, text);
+      if (!edit) return setStatus(`Can't comment here: ${WHY[reason ?? "markup"]}`, "err");
+      editor.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, annotations: own.of(true), userEvent: "input" });
       editor.focus();
     },
   });
 }
 
-/** Accept or reject the change at the cursor (a comment is resolved either way). */
+/** Accept or reject the change at the cursor (a comment is resolved either way; the changes inside it stay). */
 export function resolveHere(accept: boolean) {
   const editor = texEditor();
   if (!editor) return;
@@ -203,20 +202,22 @@ export function resolveHere(accept: boolean) {
 }
 
 export function applyResolution(editor: EditorView, mark: Mark, accept: boolean) {
-  const doc = editor.state.doc.toString();
-  const insert = resolveAll(resolve(doc, mark, accept), accept);
+  const { insert } = resolutionEdit(editor.state.doc.toString(), mark, accept);
   editor.dispatch({ changes: { from: mark.from, to: mark.to, insert }, selection: { anchor: mark.from + insert.length }, annotations: own.of(true), userEvent: "input" });
 }
 
-/** Every change in the file accepted or rejected, every comment resolved, as one step. */
+/** Every change in the file accepted or rejected, every comment resolved, as one step. Marks in verbatim text,
+ *  \verb or a % comment stay as they are. */
 export function resolveFile(accept: boolean) {
   const editor = texEditor();
   if (!editor) return;
   const doc = editor.state.doc.toString();
-  const count = scanMarks(doc).length;
-  if (!count) return setStatus("No changes or comments in this file");
-  editor.dispatch({ changes: { from: 0, to: doc.length, insert: resolveAll(doc, accept) }, annotations: own.of(true), userEvent: "input" });
-  setStatus(localKeys(`${accept ? "Accepted" : "Rejected"} ${count} change${count === 1 ? "" : "s"} and comments. ⌘Z undoes it.`), "ok");
+  if (!scanMarks(doc).length) return setStatus("No changes or comments in this file");
+  const { edits, settled, left } = resolveFileEdits(doc, accept);
+  const rest = left ? ` ${left} in verbatim text or % comments left as they are.` : "";
+  if (!edits.length) return setStatus(`Nothing changed:${rest}`);
+  editor.dispatch({ changes: edits, annotations: own.of(true), userEvent: "input" });
+  setStatus(localKeys(`${accept ? "Accepted" : "Rejected"} ${settled} change${settled === 1 ? "" : "s"} and comments.${rest} ⌘Z undoes it.`), "ok");
 }
 
 /** The cursor to the next change or comment after it (round to the first). */
@@ -235,9 +236,10 @@ export function nextChange() {
 export async function toggleMarksInPdf() {
   const editor = activeEditor();
   if (!editor) return;
-  const doc = editor.state.doc.toString();
-  const hidden = /\\usepackage\[[^\]]*\bfinal\b[^\]]*\]\{changes\}/.test(doc);
-  if (await ensurePreamble(editor, !hidden)) setStatus(hidden ? "Changes show in the PDF" : "The PDF shows the paper as if every change were accepted", "ok");
+  // the state of the paper itself, also when a chapter is open
+  let hidden = false;
+  const flip = (paper: string) => !(hidden = changesFinal(paper) ?? false);
+  if (await ensurePreamble(editor, flip)) setStatus(hidden ? "Changes show in the PDF" : "The PDF shows the paper as if every change were accepted", "ok");
 }
 
 /** The status bar says when tracking is on; a click turns it off. */

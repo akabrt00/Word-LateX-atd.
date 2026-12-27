@@ -137,6 +137,35 @@ pub(crate) fn command_line(root: &Path, input: &str) -> (String, Option<String>)
     (format!(r"{SPACING}\input{{{input}}}"), Some(stem))
 }
 
+/// The project's own settings, read by workspace::project_build.
+pub(crate) const PROJECT_FILE: &str = ".tulwriter/project.json";
+
+/// PROJECT_FILE after `from` (the main file or a folder above it) moves to `to`; only the name of the main file changes.
+/// None = there are no settings or they are about another file.
+pub(crate) fn moved_main(root: &Path, from: &str, to: &str) -> Result<Option<String>, String> {
+    let plain = |p: &str| p.replace('\\', "/").split('/').filter(|c| !c.is_empty() && *c != ".").collect::<Vec<_>>().join("/");
+    let (from, to) = (plain(from), plain(to));
+    let Some(text) = read(root, PROJECT_FILE) else { return Ok(None) };
+    let Ok(serde_json::Value::Object(mut settings)) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(None) };
+    let Some(main) = settings.get("main").and_then(|m| m.as_str()).map(String::from) else { return Ok(None) };
+    let new = match plain(&main).strip_prefix(&from) {
+        Some("") => to,
+        Some(rest) if rest.starts_with('/') => format!("{to}{rest}"),
+        _ => return Ok(None),
+    };
+    settings.insert("main".into(), new.clone().into());
+    let quoted = |s: &str| serde_json::to_string(s).map_err(|e| e.to_string());
+    // In place, so that the order and layout of the file stay as they are.
+    for (at, _) in text.match_indices("\"main\"") {
+        let after = &text[at + 6..];
+        let Some(value) = after.trim_start().strip_prefix(':').map(str::trim_start).filter(|v| v.starts_with(&quoted(&main).unwrap_or_default())) else { continue };
+        let start = text.len() - value.len();
+        let moved = format!("{}{}{}", &text[..start], quoted(&new)?, &text[start + quoted(&main)?.len()..]);
+        if serde_json::from_str::<serde_json::Value>(&moved).is_ok_and(|v| v.as_object() == Some(&settings)) { return Ok(Some(moved)); }
+    }
+    serde_json::to_string_pretty(&settings).map(Some).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +200,17 @@ mod tests {
             assert_eq!(found(old), None, "{old}");
         }
         assert!(detect(Path::new("."), "../outside.tex").is_none());
+    }
+
+    #[test]
+    fn the_settings_follow_the_main_file() {
+        let json = "{\r\n  \"template\": \"main\",\r\n  \"main\" : \"text/main.tex\",\r\n  \"engine\": \"xelatex\"\r\n}";
+        let dir = project(&[(PROJECT_FILE, json), ("text/main.tex", "x")]);
+        let moved = |from: &str, to: &str| moved_main(dir.path(), from, to).unwrap();
+        assert_eq!(moved("text/main.tex", "text/práce.tex").unwrap(), json.replace("text/main.tex", "text/práce.tex"));
+        assert_eq!(moved("text", "kapitoly/a").unwrap(), json.replace("text/main.tex", "kapitoly/a/main.tex"));
+        for other in ["text/main", "tex", "text/jiny.tex", "main.tex"] { assert_eq!(moved(other, "x"), None, "{other}"); }
+        assert_eq!(moved_main(project(&[("main.tex", "x")]).path(), "main.tex", "a.tex").unwrap(), None);
     }
 
     #[test]

@@ -142,8 +142,8 @@ fn wizard_thesis(root: &Path, documents: &Path) -> bool {
     read_fixed(&dir, "project.json", 16 * 1024)
         .ok()
         .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
-        // WORD-TEMPL-001a: the semester work and the blank document of the wizard as well.
-        .is_some_and(|json| matches!(json.get("template").and_then(|t| t.as_str()), Some("tul-thesis" | "tul-semester" | "blank")))
+        // WORD-TEMPL-001a: the semester work and the blank document of the wizard as well; WORD-SLIDES-001: and the presentation.
+        .is_some_and(|json| matches!(json.get("template").and_then(|t| t.as_str()), Some("tul-thesis" | "tul-semester" | "tul-presentation" | "blank")))
 }
 
 /// WORD-HINT-001: why Word mode does not open a project, as a code the window explains in words:
@@ -437,7 +437,7 @@ fn paper_text(data: &[u8]) -> Result<&str, String> {
     std::str::from_utf8(data).ok().filter(|_| !mixed_line_ends(data)).ok_or_else(|| "Soubor není v UTF-8 nebo má smíšené konce řádků. Word režim ho neotevře.".into())
 }
 fn paper_main(root: &Path, rel: &str) -> bool {
-    !rel.contains(['/', '\\', ':']) && rel.ends_with(".tex") && (crate::tul_build::is_thesis(root, rel) || article_main(root, rel))
+    !rel.contains(['/', '\\', ':']) && rel.ends_with(".tex") && (crate::tul_build::is_thesis(root, rel) || article_main(root, rel) || slides_main(root, rel))
 }
 /// A string setting of `.tulwriter/project.json` (the wizard writes it), or None.
 fn project_setting(root: &Path, key: &str) -> Option<String> {
@@ -452,6 +452,13 @@ fn article_main(root: &Path, rel: &str) -> bool {
     matches!(project_setting(root, "template").as_deref(), Some("tul-semester" | "blank"))
         && project_setting(root, "main").as_deref() == Some(rel)
         && read_fixed(root, rel, 128 * 1024).ok().is_some_and(|data| first_class(&String::from_utf8_lossy(&data)) == Some("article"))
+}
+/// WORD-SLIDES-001: the main file of a presentation the wizard made: the template and main file of project.json, and
+/// `\documentclass[…]{tulpresentation}` as its first class. Its frames are read as slides in word-paper.ts.
+fn slides_main(root: &Path, rel: &str) -> bool {
+    project_setting(root, "template").as_deref() == Some("tul-presentation")
+        && project_setting(root, "main").as_deref() == Some(rel)
+        && read_fixed(root, rel, 128 * 1024).ok().is_some_and(|data| first_class(&String::from_utf8_lossy(&data)) == Some("tulpresentation"))
 }
 /// The class of the first `\documentclass[…]{class}` outside comments.
 fn first_class(text: &str) -> Option<&str> {
@@ -469,7 +476,7 @@ fn first_class(text: &str) -> Option<&str> {
 /// `whole`: the project may be shown with all its files.
 fn analyze_paper(root: &Path, ctx: &Context, whole: bool) -> Result<Analysis, String> {
     let main = if paper_main(root, &ctx.rel) { ctx.rel.as_str() } else {
-        ctx.main.as_deref().filter(|m| whole && paper_main(root, m)).ok_or("Word režim otevře hlavní soubor práce v šabloně tulthesis nebo semestrální práci a prázdný dokument z průvodce.")?
+        ctx.main.as_deref().filter(|m| whole && paper_main(root, m)).ok_or("Word režim otevře hlavní soubor závěrečné práce TUL a semestrální práci, prezentaci nebo prázdný dokument z průvodce.")?
     };
     let main_rel = main.to_string();
     let main_rel = main_rel.as_str();
@@ -734,8 +741,8 @@ fn word_support(lab: &LabRoot, path: &Path) -> Result<(), String> {
     let why = refusal(path);
     if OTHER_TEMPLATES.iter().any(|id| why == format!("WORD_UNSUPPORTED:template:{id}")) { Err(why) } else { Ok(()) }
 }
-/// The wizard's templates Word mode does not open (WORD-TEMPL-001 is the design for them).
-const OTHER_TEMPLATES: [&str; 2] = ["tul-presentation", "tul-poster"];
+/// The wizard's templates Word mode does not open (WORD-TEMPL-001 is the design for them); WORD-SLIDES-001 opened the presentation.
+const OTHER_TEMPLATES: [&str; 1] = ["tul-poster"];
 #[tauri::command]
 pub(crate) fn lab_crop(
     lab: State<'_, LabRoot>,
@@ -1692,6 +1699,8 @@ pub(crate) struct Numbers {
     elsewhere: Vec<String>,
     /// WORD-CITE-001: (key of a source; its number in the list of sources).
     cites: Vec<(String, String)>,
+    /// WORD-WYSIWYG-001: (label; its page; the name hyperref gives the place, as section.1.3, or nothing).
+    places: Vec<(String, String, String)>,
 }
 
 fn label_id_ok(id: &str) -> bool {
@@ -1729,6 +1738,14 @@ fn aux_label(line: &str, any: bool) -> Option<(String, String)> {
     let (id, rest) = group(line.strip_prefix(r"\newlabel")?)?;
     let (number, _) = group(group(rest)?.0)?;
     ((label_id_ok(id) || (any && any_label_ok(id))) && number_ok(number)).then(|| (id.to_string(), number.to_string()))
+}
+fn aux_place(line: &str) -> Option<(String, String, String)> {
+    let (id, rest) = group(line.strip_prefix(r"\newlabel")?)?;
+    let (_, rest) = group(group(rest)?.0)?;
+    let (page, rest) = group(rest)?;
+    let anchor = group(rest).and_then(|(_, rest)| group(rest)).map_or("", |(a, _)| a);
+    let anchor = if anchor.len() <= 80 && anchor.bytes().all(|b| b.is_ascii_alphanumeric() || b"._*-".contains(&b)) { anchor } else { "" };
+    (any_label_ok(id) && number_ok(page)).then(|| (id.to_string(), page.to_string(), anchor.to_string()))
 }
 fn aux_caption(line: &str) -> Option<(String, String, String)> {
     let (_, rest) = group(line.strip_prefix(r"\@writefile")?)?;
@@ -1788,6 +1805,7 @@ fn read_numbers_of(root: &Path, paper: Option<&str>, own: Option<&str>) -> Numbe
             if let Some(found) = aux_cite(line) {
                 out.cites.push(found);
             } else if let Some(found) = aux_label(line, paper.is_some()) {
+                out.places.extend(aux_place(line));
                 out.labels.push(found);
             } else if let Some(found) = aux_caption(line) {
                 out.captions.push(found);
@@ -2372,7 +2390,8 @@ mod tests {
         let deeper = documents.join("slozka").join("Prace");
         let outside = base.join("jinde").join("Prace");
         make(&thesis, "tul-thesis");
-        make(&semester, "tul-presentation");
+        // WORD-SLIDES-001: the poster is the template the wizard makes that Word mode still leaves to LaTeX.
+        make(&semester, "tul-poster");
         make(&deeper, "tul-thesis");
         make(&outside, "tul-thesis");
         let bare = documents.join("Bez");
@@ -2384,7 +2403,7 @@ mod tests {
             assert!(!lab.allows(dir), "{}", dir.display());
         }
         // WORD-TEMPL-001a: a semester work and a blank document of the wizard are adopted like a thesis.
-        for (name, template) in [("Semestralni", "tul-semester"), ("Prazdny", "blank")] {
+        for (name, template) in [("Semestralni", "tul-semester"), ("Prazdny", "blank"), ("Prezentace", "tul-presentation")] {
             let dir = documents.join(name);
             make(&dir, template);
             lab.adopt(&dir.to_string_lossy(), Some(&documents));
@@ -2411,13 +2430,14 @@ mod tests {
         assert_eq!(refusal(&bare), "WORD_UNSUPPORTED:other");
         make(&bare, "x\"<b>");
         assert_eq!(refusal(&bare), "WORD_UNSUPPORTED:other", "an odd template name is never passed on");
-        // A presentation the wizard made is remembered too, but Word mode still says it is LaTeX only;
-        // WORD-TEMPL-001a: a semester work is not refused any more (its files are checked when Word mode reads them).
+        // A poster the wizard made is remembered too, but Word mode still says it is LaTeX only;
+        // WORD-TEMPL-001a: a semester work is not refused any more (its files are checked when Word mode reads them),
+        // WORD-SLIDES-001: and neither is a presentation.
         lab.remember(&semester);
         assert!(lab.allows(&semester));
         assert_eq!(word_support(&lab, &semester), Ok(()));
         make(&semester, "tul-presentation");
-        assert_eq!(word_support(&lab, &semester), Err("WORD_UNSUPPORTED:template:tul-presentation".into()));
+        assert_eq!(word_support(&lab, &semester), Ok(()));
         make(&semester, "tul-poster");
         assert_eq!(word_support(&lab, &semester), Err("WORD_UNSUPPORTED:template:tul-poster".into()));
         assert_eq!(word_support(&lab, &thesis), Ok(()));
@@ -2452,6 +2472,53 @@ mod tests {
         fs::write(dir.join("semestralni-prace.tex"), "\\documentclass{article}\n").unwrap();
         assert!(!paper_main(&dir, "semestralni-prace.tex"), "an article without the wizard's project file");
         fs::remove_dir_all(&dir).unwrap();
+    }
+    // WORD-SLIDES-001
+    #[test]
+    fn a_presentation_of_the_wizard_is_a_paper_of_slides() {
+        assert_eq!(first_class("\\AddToHook{x}{\n}\r\n\\documentclass[aspect169]{tulpresentation}\r\n"), Some("tulpresentation"));
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("lab-slides-{}", std::process::id()));
+        fs::create_dir_all(dir.join(".tulwriter")).unwrap();
+        let setup = |template: &str, main: &str| fs::write(dir.join(".tulwriter/project.json"), format!("{{\"main\":\"{main}\",\"template\":\"{template}\"}}")).unwrap();
+        let slides = "\\documentclass[aspect169]{tulpresentation}\r\n\\begin{document}\r\n\\begin{frame}{A}\r\nText.\r\n\\end{frame}\r\n\\end{document}\r\n";
+        fs::write(dir.join("main.tex"), slides).unwrap();
+        setup("tul-presentation", "main.tex");
+        assert!(paper_main(&dir, "main.tex"));
+        // Not the main file of project.json, another template, another class, or no project file: no.
+        setup("tul-presentation", "jiny.tex");
+        assert!(!paper_main(&dir, "main.tex"), "main file mismatch");
+        setup("blank", "main.tex");
+        assert!(!paper_main(&dir, "main.tex"), "a blank document is an article, not a presentation");
+        setup("tul-poster", "main.tex");
+        assert!(!paper_main(&dir, "main.tex"), "template mismatch");
+        setup("tul-presentation", "main.tex");
+        fs::write(dir.join("main.tex"), "\\documentclass{beamer}\n\\begin{document}\n\\end{document}\n").unwrap();
+        assert!(!paper_main(&dir, "main.tex"), "only tulpresentation");
+        fs::write(dir.join("main.tex"), "% \\documentclass{tulpresentation}\n\\documentclass{article}\n").unwrap();
+        assert!(!paper_main(&dir, "main.tex"), "the class in a comment does not count");
+        fs::write(dir.join("main.tex"), slides).unwrap();
+        fs::remove_file(dir.join(".tulwriter/project.json")).unwrap();
+        assert!(!paper_main(&dir, "main.tex"), "a presentation without the wizard's project file");
+        fs::remove_dir_all(&dir).unwrap();
+        // The project the wizard makes from the real template opens as a paper whose headings start at \section.
+        let base = std::env::temp_dir().canonicalize().unwrap().join(format!("lab-slides-starter-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let project = crate::workspace::create_starter(&base, "Prezentace", "tul-presentation").unwrap();
+        let root = approved_root(&project).unwrap();
+        assert!(paper_main(&root, "main.tex"));
+        let lab = LabRoot::default();
+        lab.load(base.join("seznam.json"));
+        lab.remember(&root);
+        assert_eq!(word_support(&lab, &root), Ok(()));
+        let text = String::from_utf8(fs::read(root.join("main.tex")).unwrap()).unwrap();
+        assert!(text.contains("\\begin{frame}") && text.contains("\r\n"), "the template's own main file, with its line endings");
+        let ctx = Context { root: root.to_string_lossy().into(), rel: "main.tex".into(), source: text.replace("\r\n", "\n"),
+            disk_revision: crate::documents::revision(text.as_bytes()), main: None };
+        let found = analyze(&lab, &ctx, true).unwrap_or_else(|e| panic!("{e}"));
+        assert!(found.paper && !found.thesis && found.blocks.is_empty());
+        // The class of the template is never a file of the paper's setup.
+        assert!(found.setup.iter().all(|t| !t.contains("\\ProvidesClass")));
+        fs::remove_dir_all(&base).unwrap();
     }
     // WORD-MAIN-001
     #[test]
@@ -2604,6 +2671,19 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
+    fn a_reference_to_a_page_gets_it_from_the_aux() {
+        let place = |line: &str| aux_place(line).map(|(id, page, anchor)| format!("{id} {page} {anchor}"));
+        assert_eq!(place(r"\newlabel{sec:ab}{{1.3}{6}{Tabulky \textbf {x}}{section.1.3}{}}").as_deref(), Some("sec:ab 6 section.1.3"));
+        assert_eq!(place(r"\newlabel{eq:a}{{2.1}{7}{}{equation.2.1}{}}").as_deref(), Some("eq:a 7 equation.2.1"));
+        // Without hyperref there is no kind; a strange one is left out.
+        assert_eq!(place(r"\newlabel{a}{{1}{iv}}").as_deref(), Some("a iv "));
+        assert_eq!(place(r"\newlabel{a}{{1}{4}{}{x\y}{}}").as_deref(), Some("a 4 "));
+        for bad in [r"\newlabel{a}{{1}}", r"\newlabel{a}{{1}{\relax }}", r"\newlabel{a}", r"\bibcite{a}{{1}{4}}"] {
+            assert_eq!(place(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn numbers_of_an_imported_paper_come_from_its_own_aux() {
         let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("lab-paper-aux-{}", std::process::id()));
         fs::create_dir_all(dir.join("build")).unwrap();
@@ -2612,6 +2692,7 @@ mod tests {
         let found = read_numbers_of(&dir, Some("prace.tex"), None);
         assert!(found.known);
         assert_eq!(found.labels, [("volby".to_string(), "3".to_string()), ("kap:a".to_string(), "4".to_string())]);
+        assert_eq!(found.places, [("volby".to_string(), "9".to_string(), String::new()), ("kap:a".to_string(), "9".to_string(), String::new())]);
         assert!(!read_numbers_of(&dir, None, None).known);
         fs::remove_dir_all(&dir).unwrap();
     }

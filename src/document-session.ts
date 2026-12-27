@@ -4,12 +4,15 @@ export type DocumentWriter = (content: string, expectedRevision: string) => Prom
 
 export class DocumentSession {
   revision: string;
+  /** Where the file is now: a rename or a move of the open file changes it, the revision stays. */
+  rel: string;
   private pending: Promise<unknown> = Promise.resolve();
   private write: DocumentWriter;
 
-  constructor(snapshot: DocumentSnapshot, write: DocumentWriter) {
+  constructor(snapshot: DocumentSnapshot, write: DocumentWriter, rel = "") {
     this.revision = snapshot.revision;
     this.write = write;
+    this.rel = rel;
   }
 
   save(content: string): Promise<void> {

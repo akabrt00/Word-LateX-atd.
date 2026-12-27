@@ -129,8 +129,8 @@ fn unpack(bytes: &[u8], target: &Path) -> Result<(), String> {
 }
 
 /// The main file of a blank document. WORD-TEMPL-001a: T1 fonts, Latin Modern and Czech babel (all in the bundled
-/// TeX), so Czech letters are hyphenated and searchable in the PDF from the first compile.
-const BLANK_MAIN: &str = "\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}\n\\usepackage[czech]{babel}\n\n\\begin{document}\nMůj nový dokument.\n\\end{document}\n";
+/// TeX), so Czech letters are hyphenated and searchable in the PDF from the first compile; graphicx for the first picture.
+const BLANK_MAIN: &str = "\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}\n\\usepackage[czech]{babel}\n\\usepackage{graphicx}\n\n\\begin{document}\nMůj nový dokument.\n\\end{document}\n";
 
 #[cfg(test)]
 pub(crate) fn create_starter(parent: &Path, name: &str, template_id: &str) -> Result<PathBuf, String> {
@@ -198,9 +198,102 @@ pub(crate) async fn create_template_project(app: tauri::AppHandle, name: String,
         .await.map_err(|e| e.to_string())?
 }
 
+/// persistence-02: a new file never replaces one that is there, whatever the spelling of its name.
+#[tauri::command]
+pub(crate) fn create_document(root: String, rel: String, content: String) -> Result<(), String> {
+    let _guard = crate::documents::WRITE_LOCK.lock().map_err(|e| e.to_string())?;
+    let path = crate::resolve(&root, &rel)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists { format!("Soubor {rel} už existuje.") } else { e.to_string() }
+    })?;
+    file.write_all(content.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// persistence-03: the text an old version is about to replace stays in History, and later saves of the
+/// same sitting cannot replace it (a `.keep` mark beside the version).
+#[tauri::command]
+pub(crate) fn history_checkpoint(root: String, rel: String, content: String) -> Result<(), String> {
+    let _guard = crate::documents::WRITE_LOCK.lock().map_err(|e| e.to_string())?;
+    let path = crate::resolve(&root, &rel)?;
+    let root_dir = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
+    // The editor joins lines with LF; versions of a CRLF file stay CRLF, so that equal texts compare equal.
+    let disk = std::fs::read(&path).ok().and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_default();
+    let crlf = disk.contains("\r\n") && !disk.replace("\r\n", "").contains('\n') && !content.contains('\r');
+    let content = if crlf { content.replace('\n', "\r\n") } else { content };
+    crate::save_version(&root_dir, &rel, &content, crate::now_secs(), false)?;
+    let id = crate::history_ids(&root_dir, &rel).last().copied().ok_or("Verze se neuložila.")?;
+    std::fs::write(crate::history_dir(&root_dir, &rel).join(format!("{id}.keep")), "").map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_file_never_replaces_an_existing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        std::fs::create_dir(dir.path().join("kapitoly")).unwrap();
+        std::fs::write(dir.path().join("uvod.tex"), "práce").unwrap();
+        std::fs::write(dir.path().join("kapitoly/uvod.tex"), "kapitola").unwrap();
+        let mut names = vec!["uvod.tex", "./uvod.tex", "kapitoly/./uvod.tex"];
+        if cfg!(windows) { names.extend(["Uvod.tex", ".\\uvod.tex", "kapitoly\\uvod.tex", "KAPITOLY/UVOD.TEX"]); }
+        for name in names {
+            assert!(create_document(root.clone(), name.into(), String::new()).unwrap_err().contains("už existuje"), "{name}");
+        }
+        assert_eq!(std::fs::read_to_string(dir.path().join("uvod.tex")).unwrap(), "práce");
+        assert_eq!(std::fs::read_to_string(dir.path().join("kapitoly/uvod.tex")).unwrap(), "kapitola");
+        create_document(root.clone(), "nove/zaver.tex".into(), "Závěr".into()).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("nove/zaver.tex")).unwrap(), "Závěr");
+        assert!(create_document(root, "../venku.tex".into(), String::new()).is_err());
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let old = b"@book{star\xf8, title={Ji\xf8\xed}}\n".to_vec();
+        std::fs::write(dir.path().join("refs.bib"), &old).unwrap();
+        assert!(crate::write_file(root.clone(), "refs.bib".into(), "@article{new}".into()).is_err());
+        assert_eq!(std::fs::read(dir.path().join("refs.bib")).unwrap(), old);
+        crate::write_file(root, "novy.bib".into(), "@article{new}".into()).unwrap();
+    }
+
+    #[test]
+    fn the_text_replaced_by_an_old_version_stays_in_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let root_dir = dir.path().canonicalize().unwrap();
+        let now = crate::now_secs();
+        std::fs::write(dir.path().join("main.tex"), "DNES\r\n").unwrap();
+        crate::save_version(&root_dir, "main.tex", "VČERA\r\n", now - 86_400, false).unwrap();
+        crate::save_version(&root_dir, "main.tex", "DNES\r\n", now - 60, true).unwrap();
+        history_checkpoint(root.clone(), "main.tex".into(), "DNES\nneuloženo\n".into()).unwrap();
+        // the restored old text saved a minute later, in the same sitting
+        crate::save_version(&root_dir, "main.tex", "VČERA\r\n", now + 60, true).unwrap();
+        crate::save_version(&root_dir, "main.tex", "VČERA upraveno\r\n", now + 120, true).unwrap();
+        let texts: Vec<String> = crate::history_ids(&root_dir, "main.tex").iter()
+            .map(|id| crate::history_read(root.clone(), "main.tex".into(), *id).unwrap()).collect();
+        assert_eq!(texts, ["VČERA\r\n", "DNES\r\n", "DNES\r\nneuloženo\r\n", "VČERA upraveno\r\n"]);
+        // an unchanged text is marked, not copied
+        history_checkpoint(root.clone(), "main.tex".into(), "VČERA upraveno\n".into()).unwrap();
+        crate::save_version(&root_dir, "main.tex", "jiné\r\n", now + 180, true).unwrap();
+        assert_eq!(crate::history_ids(&root_dir, "main.tex").len(), 5);
+        assert!(history_checkpoint(root, "../venku.tex".into(), String::new()).is_err());
+    }
+
+    #[test]
+    fn the_changes_since_a_version_of_a_crlf_file_show_only_what_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let root_dir = dir.path().canonicalize().unwrap();
+        crate::save_version(&root_dir, "main.tex", "a\r\nb\r\nc\r\n", 1, false).unwrap();
+        let diff = crate::history_diff(root, "main.tex".into(), 1, "a\nB\nc\n".into()).unwrap();
+        assert_eq!(diff.lines().filter(|l| l.starts_with(['+', '-']) && !l.starts_with("+++") && !l.starts_with("---")).collect::<Vec<_>>(), ["-b", "+B"]);
+    }
 
     #[test]
     fn new_projects_never_merge_or_escape_the_workspace() {
@@ -213,7 +306,7 @@ mod tests {
         let project = create_starter(&parent, "Moje práce", "blank").unwrap();
         // WORD-TEMPL-001a: Czech letters, hyphenation and searchable text in the PDF from the first compile.
         let blank = std::fs::read_to_string(project.join("main.tex")).unwrap();
-        assert!(blank.starts_with("\\documentclass[a4paper,12pt]{article}\n") && blank.contains("\\usepackage[czech]{babel}") && blank.contains("Můj nový dokument."), "{blank}");
+        assert!(blank.starts_with("\\documentclass[a4paper,12pt]{article}\n") && blank.contains("\\usepackage[czech]{babel}") && blank.contains("\\usepackage{graphicx}\n\n\\begin{document}") && blank.contains("Můj nový dokument."), "{blank}");
         std::fs::write(project.join("main.tex"), "user work").unwrap();
         assert!(create_starter(&parent, "Moje práce", "tul-semester").is_err());
         assert_eq!(std::fs::read_to_string(project.join("main.tex")).unwrap(), "user work");

@@ -222,3 +222,18 @@ test('a redefined input reads nothing',paper(()=>{
   const work=build('\\input{a}\n\\end{document}\n',[file('a.tex','Text.\n')],'main.tex',pre).work;
   assert.deepEqual(shown(work).filter(t=>t.startsWith('a')),[]);
 }));
+
+test('a file read before the class of the paper changed is read again with its headings',paper(()=>{
+  // Review 2026-12-24: the kept readings did not know the heading mode, so after article → tulthesis (or the other way)
+  // the chapters of the files that are not open stayed locked until their own text changed.
+  const files=[file('kap/zmena-tridy.tex','\\chapter{Úvod}\n\nText.\n\n\\section{Cíl}\n\nDalší.\n')];
+  const levels=()=>build('\\input{kap/zmena-tridy}',files).work.items.filter(i=>i.rel==='kap/zmena-tridy.tex')
+    .map(i=>i.run.model?[...Array(i.run.model.childCount).keys()].map(n=>i.run.model.child(n)).map(n=>n.type.name+(n.attrs.level??'')).join():'locked').join('|');
+  const thesis=levels();
+  assert.match(thesis,/^heading1/u);
+  setThesis(false);
+  const article=levels();
+  assert.notEqual(article,thesis);
+  setThesis(true);
+  assert.equal(levels(),thesis);
+}));

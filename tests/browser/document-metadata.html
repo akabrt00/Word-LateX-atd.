@@ -46,6 +46,8 @@ try {
   await editDocumentDetails();
   check(editor.calls.slice(0, 3).join("|") === "save|closeSide|read_document_details", "Editors save before reading disk metadata");
   check(field("document-details-title").textContent === "Údaje prezentace", "Presentation heading is shown");
+  const said = words => editor.calls.some(call => Array.isArray(call) && call[0] === "status" && call[1].startsWith(words));
+  check(dialog().querySelector(".tul-eyebrow").textContent === "Titulní snímek" && dialog().querySelector(".workspace-intro").textContent.includes("titulního snímku"), "The form of a presentation speaks of its title slide");
   check(field("template-title").value === "Výsledky & měření" && field("template-authors").value === "Anna\nDavid", "Metadata fields are populated from source");
   check(!field("semester-title"), "Semester controls are absent from presentation editor");
   set("template-title", "Nový název <test>");
@@ -54,6 +56,7 @@ try {
   check(!("kind" in writes.at(-1).details) && !("styleRevision" in writes.at(-1)), "Presentation edit payload excludes creation tag and unrelated style revision");
   check(writes.at(-1).details.title === "Nový název <test>", "User text is sent without HTML interpretation");
   check(editor.calls.some(call => Array.isArray(call) && call[0] === "openFile" && call[1] === "main.tex"), "Successful edit reloads source with fresh editor revision");
+  check(said("Údaje prezentace uloženy."), "The message names the details of a presentation");
   check(!dialog(), "Successful save closes dialog");
 
   resetEditor();
@@ -96,6 +99,7 @@ try {
   check(field("semester-title").value === "Semestrálka" && !field("template-title"), "Existing semester path still loads its own form");
   await submit();
   check(writes.at(-1).command === "save_semester_details" && writes.at(-1).styleRevision === "style", "Semester save retains both source and style revision");
+  check(said("Údaje práce uloženy.") && !said("Údaje prezentace"), "The message names the details of a paper");
 
   resetEditor(); response = presentation;
   editor.saveError = "Save conflict";

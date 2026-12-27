@@ -1,0 +1,206 @@
+<!doctype html><meta charset="utf-8">
+<script type="module">
+// The whole application over an in-memory disk: only the Tauri commands are replaced.
+const source = new DOMParser().parseFromString(await fetch("/index.html").then(r => r.text()), "text/html");
+source.querySelectorAll("script").forEach(script => script.remove());
+document.body.replaceChildren(...source.body.children);
+const result = document.createElement("pre"); result.id = "workspace-test-result"; result.hidden = true; document.body.append(result);
+const failures = [];
+let checks = 0, step = "start";
+try {
+  localStorage.clear();
+  let disk = {}, drafts = {}, unreadable = new Set(), answer = true, projectNo = 0, versions = [];
+  const same = (a, b) => a.replaceAll("\\", "/").replace(/(^|\/)(\.\/)+/g, "$1").toLowerCase() === b.toLowerCase();
+  const find = rel => Object.keys(disk).find(file => same(rel, file));
+  const need = rel => { const file = find(rel); if (file === undefined) throw "The system cannot find the file specified."; if (unreadable.has(file)) throw "invalid utf-8 sequence of 1 bytes from index 3"; return file; };
+  const move = (from, to, path) => path === from ? to : path.startsWith(from + "/") ? to + path.slice(from.length) : path;
+  const commands = {
+    list_files: () => Object.keys(disk), list_dirs: () => [], file_sizes: () => ({}),
+    read_file: ({ rel }) => disk[need(rel)],
+    read_document: ({ rel }) => { const file = need(rel); return { content: disk[file], revision: "r:" + disk[file] }; },
+    save_document: ({ rel, content, expectedRevision }) => {
+      const file = find(rel);
+      if (file === undefined) throw "FILE_CONFLICT: Soubor byl odstraněn nebo přesunut.";
+      if ("r:" + disk[file] !== expectedRevision) throw "FILE_CONFLICT: Soubor byl změněn mimo tento editor.";
+      disk[file] = content; return "r:" + content;
+    },
+    write_file: ({ rel, content }) => { disk[find(rel) ?? rel] = content; },
+    create_document: ({ rel, content }) => { if (find(rel) !== undefined) throw `Soubor ${rel} už existuje.`; disk[rel] = content; },
+    rename_path: ({ from, to }) => { disk = Object.fromEntries(Object.entries(disk).map(([file, text]) => [move(from, to, file), text])); },
+    recovery_save: ({ root, rel, content, revision }) => { drafts[root + "|" + rel] = { root, rel, content, revision, savedAt: 1 }; },
+    recovery_load: ({ root, rel }) => drafts[root + "|" + rel] ?? null,
+    recovery_clear: ({ root, rel }) => { delete drafts[root + "|" + rel]; },
+    recovery_list: () => Object.values(drafts).map(({ content, ...d }) => ({ ...d, chars: content.length })),
+    history_list: () => versions.map(v => ({ id: v.id, added: 1, removed: 0 })),
+    history_read: ({ id }) => versions.find(v => v.id === id).text,
+    history_checkpoint: ({ content }) => { versions.push({ id: 900, text: content }); },
+    initial_project: () => null, git_status: () => [], "plugin:dialog|message": ({ buttons }) => answer ? buttons?.ok ?? buttons?.OkCancelCustom?.[0] ?? "Yes" : "No",
+  };
+  window.__TAURI_INTERNALS__ = { invoke: async (command, args) => { if (!commands[command]) throw `Not in this test: ${command}`; return commands[command](args); }, transformCallback: () => 0 };
+  await import("/src/main.ts");
+  const core = await import("/src/core.ts");
+  const project = await import("/src/project.ts");
+  const split = await import("/src/split.ts");
+  const sidebar = await import("/src/sidebar.ts");
+  const recovery = await import("/src/recovery.ts");
+  const cite = await import("/src/cite.ts");
+  const external = await import("/src/external-write.ts");
+  const { view } = await import("/src/editor.ts");
+  const { undo } = await import("@codemirror/commands");
+  const settle = () => new Promise(done => setTimeout(done, 60));
+  const wait = async test => { for (let i = 0; i < 60 && !test(); i++) await settle(); };
+  const check = (condition, message) => { checks++; if (!condition) failures.push(`${step}: ${message}`); };
+  const text = () => view.state.doc.toString();
+  const type = (editor, insert, at = 0) => editor.dispatch({ changes: { from: at, insert }, userEvent: "input" });
+  const start = async (name, files, kept = {}) => {
+    step = name;
+    if (core.root) { recovery.dismissDraftOffer(); core.assignDirty(false); split.sideGone(() => true); await project.closeProject(); }
+    unreadable = new Set(); versions = []; answer = true;
+    disk = { ...files }; drafts = {};
+    const root = "C:/P" + ++projectNo;
+    for (const [rel, content] of Object.entries(kept)) drafts[root + "|" + rel] = { root, rel, content, revision: "r:" + files[rel], savedAt: 1 };
+    await project.openProject(root);
+    await settle();
+    return root;
+  };
+  const offers = () => [...document.querySelectorAll('[data-recovery="restore"]')];
+  const draft = rel => drafts[core.root + "|" + rel]?.content;
+  const fails = async action => { try { await action(); return false; } catch { return true; } };
+  const MAIN = "\\documentclass{article}\n\\begin{document}\nText\n\\end{document}\n";
+  const run = async body => { try { await body(); } catch (e) { failures.push(`${step}: threw ${e?.stack ?? e}`); } };
+
+  await run(async () => {
+    await start("01 unreadable bibliography", { "main.tex": MAIN, "refs.bib": "@book{old,}\n" });
+    unreadable.add("refs.bib");
+    check(await fails(() => cite.addToBibliography({ key: "new", bibtex: "@article{new,\n}\n" })), "adding a source reports the failure");
+    check(disk["refs.bib"] === "@book{old,}\n", "the bibliography is untouched");
+    delete disk["refs.bib"];
+    await cite.addToBibliography({ key: "new", bibtex: "@article{new,\n}\n" });
+    check(disk["refs.bib"] === "@article{new,\n}\n", "a project without a bibliography gets one");
+    delete disk["main.tex"];
+    check(await fails(() => external.changeFile("main.tex", tex => tex + "\\begin{table}\\end{table}\n")) && !("main.tex" in disk), "a table never makes a paper of its own");
+  });
+  await run(async () => {
+    await start("02 new file over an existing one", { "main.tex": MAIN, "uvod.tex": "práce", "kapitoly/uvod.tex": "práce" });
+    for (const name of ["Uvod.tex", "./uvod.tex", "kapitoly\\uvod.tex"]) {
+      await sidebar.newFile();
+      const input = document.querySelector("#palette input");
+      input.value = name;
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await settle();
+      check(disk["uvod.tex"] === "práce" && disk["kapitoly/uvod.tex"] === "práce", `${name} keeps the text`);
+    }
+  });
+  await run(async () => {
+    await start("05 rename the open file", { "main.tex": MAIN, "a.tex": "a\n", "kap/b.tex": "b\n" });
+    await project.openFile("a.tex");
+    await split.openToSide("kap/b.tex");
+    await commands.rename_path({ from: "a.tex", to: "c.tex" }); sidebar.applyMove("a.tex", "c.tex", false);
+    type(view, "1");
+    check(!await fails(() => project.save()) && disk["c.tex"] === "1a\n" && !("a.tex" in disk), "the renamed file is saved under its new name");
+    await commands.rename_path({ from: "kap", to: "cast" }); sidebar.applyMove("kap", "cast", true);
+    type(split.sideView, "2");
+    check(!await fails(() => split.saveSide()) && disk["cast/b.tex"] === "2b\n", "the side file follows its folder");
+    type(split.sideView, "3");
+    await sidebar.dropEntry("cast/b.tex", false, { dir: "", mode: "into" });
+    check(disk["b.tex"] === "32b\n", "unsaved side text is saved before the move");
+  });
+  await run(async () => {
+    const root = await start("05 a kept draft follows the rename", { "main.tex": MAIN, "a.tex": "a\n" }, { "a.tex": "a\nztracené" });
+    await project.openFile("a.tex"); await wait(() => offers().length);
+    await commands.rename_path({ from: "a.tex", to: "c.tex" }); sidebar.applyMove("a.tex", "c.tex", false);
+    await settle();
+    check(drafts[root + "|c.tex"]?.content === "a\nztracené" && !drafts[root + "|a.tex"], "the draft is kept under the new name");
+    offers()[0]?.click(); await settle();
+    check(text() === "a\nztracené", "and can still be restored");
+    await project.save();
+  });
+  await run(async () => {
+    await start("06 draft of the side file", { "main.tex": MAIN, "side.tex": "S" }, { "main.tex": MAIN + "ztracené", "side.tex": "S ztracené" });
+    await wait(() => offers().length);
+    await split.openToSide("side.tex"); await wait(() => offers().length > 1);
+    check(offers().length === 2, `both files offer their draft (${offers().length})`);
+    type(split.sideView, "x"); type(view, "y");
+    await recovery.journalNow();
+    check(draft("side.tex") === "S ztracené" && draft("main.tex") === MAIN + "ztracené", "typing does not replace an undecided draft");
+    offers().find(b => b.parentElement.textContent.includes("side.tex"))?.click(); await settle();
+    check(split.sideView.state.doc.toString() === "S ztracené" && offers().length === 1, "the side text is restored, the other offer stays");
+    await split.saveSide(); await settle();
+    check(disk["side.tex"] === "S ztracené" && draft("side.tex") === undefined, "saving the side file drops its draft");
+  });
+  await run(async () => {
+    await start("07 offer after switching tabs", { "main.tex": MAIN, "other.tex": "O", "third.tex": "T" }, { "main.tex": MAIN + "ztracené", "third.tex": "T ztracené" });
+    await wait(() => offers().length);
+    await project.openFile("other.tex"); await settle();
+    await project.openFile("main.tex"); await settle();
+    check(offers().length === 1, "the offer is still there on return");
+    type(view, "y"); await recovery.journalNow();
+    check(draft("main.tex") === MAIN + "ztracené", "typing on return keeps the draft");
+    await project.openFile("third.tex"); await wait(() => offers().length > 1);
+    check(offers().length === 2, "another file's offer does not replace the first");
+    await recovery.journalNow();
+    check(draft("main.tex") === MAIN + "ztracené", "the first draft is still kept");
+    offers().find(b => b.parentElement.textContent.includes("main.tex"))?.click();
+    await wait(() => core.current === "main.tex" && text() === MAIN + "ztracené");
+    check(core.current === "main.tex" && text() === MAIN + "ztracené" && core.dirty, "Restore from another tab opens the file and puts the text back");
+    check(offers().length === 1, "the restored offer is gone");
+    await project.save();
+  });
+  await run(async () => {
+    await start("08 close without saving", { "main.tex": MAIN, "b.tex": "B" }, { "main.tex": MAIN + "ztracené" });
+    await wait(() => offers().length);
+    type(view, "x"); await recovery.discardDrafts();
+    check(draft("main.tex") === MAIN + "ztracené", "the undecided draft survives");
+    document.querySelector('[data-recovery="discard"]').click(); await settle();
+    check(!offers().length && draft("main.tex") === "x" + MAIN, "Zahodit deletes it and keeps what was typed since");
+    await recovery.discardDrafts(); check(draft("main.tex") === undefined, "a draft of this session is cleared");
+  });
+  await run(async () => {
+    await start("09 citation under the side pane", { "main.tex": MAIN, "refs.bib": "@book{old,\r\n}\r\n" });
+    await split.openToSide("refs.bib");
+    type(split.sideView, "% moje\n");
+    const { file } = await cite.addToBibliography({ key: "new", bibtex: "@article{new,\n}\n" });
+    check(file === "refs.bib" && disk["refs.bib"].includes("% moje") && disk["refs.bib"].includes("@article{new,"), "both the side edits and the entry are on disk");
+    check(!/[^\r]\n/.test(disk["refs.bib"]), "10 the inserted entry uses the file's line ending");
+    type(split.sideView, "% dal\n");
+    check(!await fails(() => split.saveSide()) && disk["refs.bib"].includes("% dal") && disk["refs.bib"].includes("@article{new,"), "the next side edit saves without a conflict");
+    await cite.addToBibliography({ key: "third", bibtex: "@article{third,\n}\n" });
+    type(split.sideView, "% konec\n");
+    check(!await fails(() => split.saveSide()) && disk["refs.bib"].includes("@article{third,"), "a clean side pane shows the new entry too");
+  });
+  await run(async () => {
+    await start("10 mixed line endings", { "main.tex": "l1\r\nl2\r\nl3\nl4\r\n" });
+    type(view, "x"); await project.save();
+    check(disk["main.tex"] === "xl1\r\nl2\r\nl3\nl4\r\n", "one typed character changes one line: " + JSON.stringify(disk["main.tex"]));
+    type(view, "y\n"); await project.save();
+    check(disk["main.tex"] === "y\r\nxl1\r\nl2\r\nl3\nl4\r\n", "the second save too: " + JSON.stringify(disk["main.tex"]));
+  });
+  await run(async () => {
+    await start("11 undo after switching tabs", { "main.tex": MAIN, "a.tex": "jedna\r\ndva\r\n" });
+    await project.openFile("a.tex");
+    view.dispatch({ changes: { from: 0, to: 6 }, userEvent: "delete" });
+    await project.openFile("main.tex");
+    check(disk["a.tex"] === "dva\r\n", "the tab was saved with its line endings");
+    await project.openFile("a.tex"); undo(view);
+    check(text() === "jedna\ndva\n", "undo still knows the deleted line");
+    await project.save();
+  });
+  await run(async () => {
+    await start("03 restore an old version", { "main.tex": MAIN });
+    versions = [{ id: 100, text: "VČERA" }];
+    sidebar.showSidebar("history"); await wait(() => document.querySelector(".history-restore"));
+    type(view, "neuložené ");
+    document.querySelector(".history-restore").click(); await wait(() => text() === "VČERA");
+    check(text() === "VČERA", "the old version is in the editor");
+    check(versions.some(v => v.text === "neuložené " + MAIN), "the replaced text is kept as a version");
+    commands.history_checkpoint = () => { throw "disk full"; };
+    versions = [{ id: 100, text: "JINÁ" }];
+    await sidebar.showSidebar("files"); sidebar.showSidebar("history"); await wait(() => document.querySelector(".history-restore"));
+    document.querySelector(".history-restore").click(); await settle(); await settle();
+    check(text() === "VČERA", "nothing is replaced when the current text can't be kept");
+    await project.save();
+  });
+  if (core.root) { recovery.dismissDraftOffer(); }
+  result.textContent = JSON.stringify(failures.length ? { ok: false, error: failures.join("\n") } : { ok: true, checks });
+} catch (error) { result.textContent = JSON.stringify({ ok: false, error: `${step}: ${error?.stack || error}\n${failures.join("\n")}` }); }
+</script>

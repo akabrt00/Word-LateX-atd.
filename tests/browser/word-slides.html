@@ -1,0 +1,402 @@
+<!doctype html><meta charset="utf-8">
+<script type="module">
+// WORD-SLIDES-001 step 2: a presentation in Word mode in the whole application over an in-memory disk (only the Tauri
+// commands are replaced; no desktop window). The page is a list of slides drawn from consecutive cards; the buttons of a
+// slide (↑, ↓, Duplikovat, Smazat, + Nový snímek) are each one source change and one undo step, and the caret lands in
+// the new title. Titles behave like headings; comments, tracking, cross-references, heading styles, page breaks and the
+// import from Word are off in a presentation, and on again in an ordinary paper.
+const source = new DOMParser().parseFromString(await fetch("/index.html").then(r => r.text()), "text/html");
+source.querySelectorAll("script").forEach(script => script.remove());
+document.body.replaceChildren(...source.body.children);
+const result = document.createElement("pre"); result.id = "workspace-test-result"; result.hidden = true; document.body.append(result);
+let checks = 0, step = "start";
+const failures = [];
+try {
+  localStorage.clear();
+  let disk = {};
+  const writes = [];
+  const find = rel => Object.keys(disk).find(file => file.toLowerCase() === rel.replaceAll("\\", "/").toLowerCase());
+  const need = rel => { const file = find(rel); if (file === undefined) throw "The system cannot find the file specified."; return file; };
+  // Word mode reads the paper in TypeScript; the host only says that it is a paper (as hybrid_lab.rs does for both files here).
+  const projection = { bufferRevision: "", blocks: [], images: [], png: [], widthBp: 0, heightBp: 0, parseMs: 0, thesis: false, paper: true, setup: [], main: null, files: [] };
+  const commands = {
+    list_files: () => Object.keys(disk).filter(f => !f.startsWith(".")), list_dirs: () => [], file_sizes: () => ({}),
+    read_file: ({ rel }) => disk[need(rel)],
+    read_document: ({ rel }) => { const file = need(rel); return { content: disk[file], revision: "r:" + disk[file] }; },
+    save_document: ({ rel, content }) => { writes.push([rel, content]); disk[need(rel)] = content; return "r:" + content; },
+    write_file: ({ rel, content }) => { disk[find(rel) ?? rel] = content; },
+    recovery_save: () => {}, recovery_load: () => null, recovery_clear: () => {}, recovery_list: () => [],
+    history_list: () => [], history_checkpoint: () => {},
+    initial_project: () => null, git_status: () => [], "plugin:dialog|message": () => "Yes",
+    lab_word_support: () => null, lab_analyze: () => projection,
+    lab_numbers: () => ({ known: false, labels: [], captions: [], elsewhere: [] }),
+  };
+  window.__TAURI_INTERNALS__ = { invoke: async (command, args) => { if (!commands[command]) throw `Not in this test: ${command}`; return commands[command](args); }, transformCallback: () => 0 };
+  const settle = () => new Promise(done => setTimeout(done, 60));
+  const until = async (test, message) => { for (let i = 0; i < 100 && !test(); i++) await settle(); check(test(), message); };
+  const check = (condition, message) => { checks++; if (!condition) failures.push(`${step}: ${message}`); };
+
+  await import("/src/main.ts");
+  const core = await import("/src/core.ts");
+  const project = await import("/src/project.ts");
+  const recovery = await import("/src/recovery.ts");
+  const guard = await import("/src/slides-guard.ts");
+  const { DOCX_IN_SLIDES, SLIDES_INTRO } = await import("/src/slides-ui.ts");
+  const { NEW_BODY, NEW_SLIDE } = await import("/src/word-slides.ts");
+  const { saveFile } = await import("/src/build.ts");
+  const { view } = await import("/src/editor.ts");
+  const { redo } = await import("@codemirror/commands");
+  const text = () => view.state.doc.toString();
+  const $ = id => document.getElementById(id);
+  const starts = () => [...document.querySelectorAll("#lab-blocks>.lab-object.lab-slide-start")];
+  const titles = () => [...document.querySelectorAll("#lab-blocks>.lab-object.lab-slide-title .ProseMirror")].map(t => t.textContent);
+  const tool = (slide, id) => starts()[slide]?.querySelector(`[data-slide-tool=${id}]`);
+  const renders = () => Number($("lab-blocks").dataset.renders ?? 0);
+  /** Puts the caret into an editor of the page (at the start or the end of its first text) and lets ProseMirror see it. */
+  const caretIn = async (editor, end, node = editor.querySelector("p")) => {
+    editor.focus();
+    // A headless page without window focus may not fire focus itself; the editor learns it as from a click.
+    editor.dispatchEvent(new FocusEvent("focus"));
+    await settle();
+    const range = document.createRange(); range.selectNodeContents(node); range.collapse(!end);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+    await settle();
+  };
+  const type = async words => { document.execCommand("insertText", false, words); await settle(); };
+  /** A slide button: one change of the source and one undo step; the page is drawn again. */
+  const press = async (slide, id) => { const before = renders(); tool(slide, id).click(); await until(() => renders() > before, `the page is drawn again after ${id}`); };
+  const undoOnce = async () => { const before = renders(); $("word-undo").click(); await until(() => renders() > before, "the page is drawn again after Zpět"); };
+
+  /** The name of the details on every button of the window; one name when they agree and nothing says the other one. */
+  const detailsWords = () => {
+    const names = [$("btn-semester-details").textContent, $("word-details").getAttribute("aria-label"), $("word-details").querySelector(".rb-txt").textContent];
+    const group = $("word-details").closest(".rb-group"), slides = names[0] === "Údaje prezentace";
+    const all = new Set([...names, $("rb-tab-file").title.endsWith(slides ? ", údaje prezentace" : ", údaje práce") && group.getAttribute("aria-label") === (slides ? "Prezentace" : "Práce")
+      && group.querySelector(".rb-label").textContent === group.getAttribute("aria-label") ? names[0] : "Soubor: " + $("rb-tab-file").title]);
+    return [...all].join(" | ");
+  };
+  check(detailsWords() === "Údaje práce", "Without a project the details are Údaje práce: " + detailsWords());
+
+  step = "open";
+  const MAIN = ["\\documentclass[aspect169]{tulpresentation}", "\\title{Moje prezentace}", "\\begin{document}", "\\TULtitleframe", "",
+    "\\begin{frame}{Cíl práce}", "  \\begin{itemize}", "    \\item Toto je moje první vlastní věta.", "    \\item<2-> Druhá věta se ukáže později.", "  \\end{itemize}", "\\end{frame}", "",
+    "\\TULendframe", "\\end{document}", ""].join("\r\n");
+  disk = { "main.tex": MAIN, ".tulwriter/project.json": "{\"main\":\"main.tex\",\"template\":\"tul-presentation\"}" };
+  await project.openProject("C:/P1");
+  await settle();
+  check(core.current === "main.tex", "The main file is open");
+
+  step = "Word mode";
+  document.querySelector("#lab-modes [data-mode=word]").click();
+  await until(() => starts().length === 1, "One slide is drawn");
+  const blocks = $("lab-blocks");
+  check(blocks.hasAttribute("data-slides"), "The page knows it shows slides");
+  check(!$("lab-slides-intro").hidden && $("lab-slides-intro").textContent.includes(SLIDES_INTRO), "The note says it is a list of slides and that the look is in the PDF");
+  check([...blocks.children].every(c => c.matches(".lab-object")), "No wrapper: the cards stay right in #lab-blocks");
+  const cards = [...blocks.querySelectorAll(".lab-object.lab-slide")];
+  check(cards[0] === starts()[0] && cards.at(-1).matches(".lab-slide-end") && cards.every((c, i) => i === 0 || c.previousElementSibling === cards[i - 1]), "The slide is consecutive cards from its start to its end");
+  check(starts()[0].querySelector(".lab-slide-name").textContent === "Snímek 1" && !starts()[0].querySelector(".lab-paper-chip"), "The start card has the name, not a locked chip");
+  check(["up", "down", "copy", "delete", "add"].every(id => tool(0, id)) && tool(0, "up").disabled && tool(0, "down").disabled, "The buttons are there; with one slide it cannot move");
+  // Native run 2026-12-22 (WORD-SLIDES-001 Run-Slides.ps1): the start card's own, invisible "Přejít na zdroj" lay over
+  // the right half of "+ Nový snímek", so a click there jumped to the source instead.
+  starts()[0].scrollIntoView({ block: "center" });
+  const covered = ["up", "down", "copy", "delete", "add"].filter(id => {
+    const b = tool(0, id), r = b.getBoundingClientRect();
+    return [r.left + r.width / 2, r.right - 3].some(x => [r.top + r.height / 2, r.bottom - 2].some(y => { const hit = document.elementFromPoint(x, y); return hit !== b && !b.contains(hit); }));
+  });
+  check(!covered.length, "Nothing lies over the slide buttons: " + covered.join());
+  check(!!starts()[0].querySelector(".lab-slide-head>.lab-source-link"), "The way to the source is in the header of the slide");
+  check(getComputedStyle(cards.at(-1)).display !== "none", "The end of the slide closes its frame");
+  check(JSON.stringify(titles()) === JSON.stringify(["Cíl práce"]), "The title is editable");
+  check(!!document.querySelector(".lab-slide-title .lab-slide-heading") && !document.querySelector(".lab-slide-title .lab-structural"), "The title is mounted as a heading");
+  const chips = [...blocks.querySelectorAll(".lab-paper-chip")];
+  check(chips.some(c => c.textContent.includes("Titulní snímek") && c.classList.contains("lab-paper-details")), "The title slide opens the details of the presentation");
+  check(chips.some(c => c.textContent.includes("Nastavení prezentace") && c.classList.contains("lab-paper-details")) && !chips.some(c => c.textContent.includes("Nastavení práce")), "The preamble is the settings of the presentation");
+  const overlay = blocks.querySelector("li.lab-overlay");
+  check(overlay?.dataset.label === "Od 2. kroku", "An item shown later says when: " + overlay?.dataset.label);
+  check(getComputedStyle(document.querySelector("#lab-projection .lab-page")).minHeight === "0px", "No A4 page height under the slides");
+
+  step = "title";
+  const title = () => document.querySelector(".lab-slide-title .ProseMirror");
+  await caretIn(title(), true);
+  const off = ["wv-comment", "wr-link", "wi-pagebreak", "word-break", "wi-footnote"].filter(id => !$(id).disabled);
+  check(!$("word-paste").disabled, "The title is the active editor");
+  check(!off.length, "In a title: no comment, reference, page break, line break or footnote: " + off.join());
+  check([...document.querySelectorAll("#word-toolbar [data-style]")].every(b => b.disabled), "No heading styles");
+  check([...document.querySelectorAll("#word-toolbar [data-list]")].every(b => b.disabled), "No list in a title");
+  check($("wv-track").disabled && /nesledují/.test($("wv-track").title), "Tracking is off and says why");
+  await type(" a cíle");
+  check(text().includes("\\begin{frame}{Cíl práce a cíle}\n"), "The title is written into its own line");
+  const typed = text();
+  for (const shiftKey of [false, true]) title().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true, cancelable: true }));
+  await settle();
+  check(text() === typed && titles()[0] === "Cíl práce a cíle", "Enter and Shift+Enter never split a title or break its line");
+
+  step = "body";
+  const body = () => document.querySelector(".lab-slide-body .ProseMirror");
+  await caretIn(body(), false, body().querySelector("li p").firstChild);
+  check([...document.querySelectorAll("#word-toolbar [data-list]")].every(b => !b.disabled), "Lists work in the body of a slide");
+  check(!$("wi-footnote").disabled && !$("wi-table").disabled, "Footnotes and tables can go into the body");
+  check([...document.querySelectorAll("#word-toolbar [data-style]")].every(b => b.disabled) && $("wi-pagebreak").disabled && $("wv-comment").disabled && $("wr-link").disabled, "Still no heading styles, page breaks, comments or references");
+  await type("<5 °C ");
+  check(text().includes("    \\item {}<5 °C Toto je moje první vlastní věta."), "A typed < at the start of an item is written behind {}");
+  check(text().includes("    \\item<2-> Druhá věta se ukáže později."), "The item shown later keeps its step");
+
+  step = "new slide";
+  let before = text();
+  await press(0, "add");
+  check(starts().length === 2 && text() === before.replace("\\end{frame}\n", "\\end{frame}\n\n" + NEW_SLIDE + "\n"), "A new slide follows the slide, as whole lines");
+  const second = () => document.querySelectorAll(".lab-slide-title .ProseMirror")[1];
+  check(second()?.contains(document.activeElement) || document.activeElement === second(), "The caret is in the new title");
+  check(getSelection().toString() === "Nový snímek", "Its text is selected, to be typed over: " + getSelection().toString());
+  check(/Nový snímek přidán/.test($("lab-projection-note").textContent), "The page says what happened");
+  check(!tool(0, "down").disabled && tool(0, "up").disabled && !tool(1, "up").disabled, "Now the slides can swap");
+  await type("Výsledky");
+  check(text().includes("\\begin{frame}{Výsledky}\n  \\begin{itemize}\n    \\item\n  \\end{itemize}\n\\end{frame}"), "The new title is written");
+  check(JSON.stringify(titles()) === JSON.stringify(["Cíl práce a cíle", "Výsledky"]), "Both titles are on the page");
+  const empty = () => document.querySelectorAll(".lab-slide-body .ProseMirror")[1];
+  await caretIn(empty(), false, empty().querySelector("li p"));
+  await type("Teplota klesla.");
+  check(text().includes("    \\item Teplota klesla.\n  \\end{itemize}"), "The empty item of the new slide takes text");
+
+  step = "move, copy, delete, undo";
+  before = text();
+  await press(1, "up");
+  check(JSON.stringify(titles()) === JSON.stringify(["Výsledky", "Cíl práce a cíle"]), "↑ swaps the slide with the one before it");
+  check(document.querySelector(".lab-slide-title .ProseMirror")?.contains(getSelection().focusNode), "The caret stays in the moved slide's title");
+  await undoOnce();
+  check(text() === before && JSON.stringify(titles()) === JSON.stringify(["Cíl práce a cíle", "Výsledky"]), "One Zpět takes the move back exactly");
+  before = text();
+  await press(0, "copy");
+  check(starts().length === 3 && JSON.stringify(titles()) === JSON.stringify(["Cíl práce a cíle", "Cíl práce a cíle", "Výsledky"]), "Duplikovat puts a copy right after the slide");
+  check(document.querySelectorAll(".lab-slide-title .ProseMirror")[1].contains(getSelection().focusNode), "The caret is in the copy's title");
+  const copied = text();
+  await press(1, "delete");
+  check(text() === before && starts().length === 2, "Smazat removes the copy with its blank line");
+  check(/Snímek smazán/.test($("lab-projection-note").textContent), "The page says it can be undone");
+  await undoOnce();
+  check(text() === copied, "One Zpět brings the deleted slide back");
+  await undoOnce();
+  check(text() === before, "and one more takes the copy back");
+
+  step = "typing, then a button of a later slide";
+  // Review 2026-12-24: typing does not draw the page again, so the later slides kept their old places and every button on
+  // them (and + Nový snímek na konec) only said "Stránka se mezitím změnila. Zkuste to znovu.", again and again.
+  before = text();
+  for (const [name, use] of [["↑", () => tool(1, "up").click()], ["Duplikovat", () => tool(1, "copy").click()], ["+ Nový snímek na konec", () => $("lab-slide-add-last").click()]]) {
+    await caretIn(document.querySelector(".lab-slide-title .ProseMirror"), true);
+    await type(" dnes");
+    const longer = text(), then = renders();
+    check(longer === before.replace("a cíle}", "a cíle dnes}"), "Typed into the first title: " + name);
+    use();
+    await settle(); await settle();
+    check(text() !== longer && renders() > then, name + " works right after typing on an earlier slide: " + $("lab-projection-note").textContent);
+    if (text() !== longer) await undoOnce();
+    check(text() === longer, "Zpět takes only the slide change back: " + name);
+    await undoOnce();
+    check(text() === before && starts().length === 2, "and one more the typed text: " + name);
+  }
+  // Shorter text moves them the other way; the button acts on its own slide.
+  await caretIn(document.querySelector(".lab-slide-title .ProseMirror"), true);
+  for (let i = 0; i < 3; i++) { document.execCommand("delete"); await settle(); }
+  const shorter = text();
+  check(shorter === before.replace("a cíle}", "a c}"), "Three letters deleted");
+  tool(1, "delete").click();
+  await settle(); await settle();
+  check(starts().length === 1 && titles()[0] === "Cíl práce a c", "Smazat takes the second slide: " + JSON.stringify(titles()));
+  for (let i = 0; i < 6 && text() !== before; i++) await undoOnce();
+  check(text() === before && starts().length === 2, "Back to both slides");
+
+  step = "delete the last and the only slide";
+  // Native run 2026-12-22: the page said "Zpět vrátí Ctrl+Z", but no text had the caret and the keys did nothing.
+  const onPage = () => !!document.activeElement?.closest("#lab-blocks .ProseMirror");
+  const keyUndo = async () => {
+    const before = renders();
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true, bubbles: true, cancelable: true }));
+    await until(() => renders() > before, "the page is drawn again after Ctrl+Z");
+  };
+  before = text();
+  await press(1, "delete");
+  check(starts().length === 1 && onPage(), "After the last slide is deleted, the caret is in the text of the slide before it");
+  const one = text();
+  await press(0, "delete");
+  check(!starts().length && !onPage(), "No slide and no text to be in");
+  // Review 2026-12-22: the finished PDF lies over the page. A click into it leaves the focus nowhere; the keys must not
+  // change the text behind it, where nobody sees it.
+  const none = text();
+  document.dispatchEvent(new CustomEvent("word-show-pdf", { detail: "hotové PDF" }));
+  document.activeElement?.blur?.();
+  check(document.activeElement === document.body, "Nothing has the focus over the PDF");
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true, bubbles: true, cancelable: true }));
+  await settle();
+  check(text() === none, "Ctrl+Z over the finished PDF does not change the hidden text");
+  if (text() !== none) { redo(view); await settle(); }
+  document.dispatchEvent(new CustomEvent("word-hide-pdf"));
+  document.activeElement?.blur?.();
+  await settle();
+  await keyUndo();
+  check(text() === one && starts().length === 1, "Ctrl+Z works on the page without a caret");
+  if (text() === one) await undoOnce();
+  check(text() === before && starts().length === 2, "and one more Zpět brings the last slide back");
+
+  step = "a slide without text";
+  // Review 2026-12-22: a slide whose text is gone (deleted, or written so in LaTeX mode) has no place to write on the
+  // page; "+ Text" gives it an empty item again.
+  before = text();
+  const gone = "  \\begin{itemize}\n    \\item Teplota klesla.\n  \\end{itemize}\n", cut = text().indexOf(gone);
+  check(cut > 0, "The second slide has its item");
+  let redrawn = renders();
+  view.dispatch({ changes: { from: cut, to: cut + gone.length, insert: "" } });
+  await until(() => renders() > redrawn && !!tool(1, "text"), "drawn again without the text of the second slide");
+  check(!tool(0, "text") && tool(1, "text").textContent === "+ Text" && !tool(1, "text").disabled, "+ Text only on the slide without text");
+  await press(1, "text");
+  check(text().includes("\\begin{frame}{Výsledky}\n" + NEW_BODY + "\\end{frame}"), "An empty item before the end of the slide");
+  check(!tool(1, "text") && document.querySelectorAll(".lab-slide-body .ProseMirror")[1]?.contains(getSelection().focusNode), "The caret is in the new item");
+  await type("Nový text.");
+  check(text().includes("{Výsledky}\n  \\begin{itemize}\n    \\item Nový text.\n  \\end{itemize}\n\\end{frame}"), "The item takes text");
+  redrawn = renders();
+  view.dispatch({ changes: { from: 0, to: text().length, insert: before } });
+  await until(() => renders() > redrawn && starts().length === 2 && !tool(1, "text"), "back to the slides as they were");
+
+  step = "page buttons and import";
+  check(!$("lab-slide-add-last").hidden, "The note has + Nový snímek na konec");
+  before = text();
+  const drawn = renders();
+  $("lab-slide-add-last").click();
+  await until(() => renders() > drawn, "drawn again");
+  check(text() === before.replace("\\end{frame}\n\n\\TULendframe", "\\end{frame}\n\n" + NEW_SLIDE + "\n\n\\TULendframe"), "A slide at the end, before the closing slide");
+  await undoOnce();
+  check(text() === before, "Zpět takes it back");
+  check(guard.slidesProject(), "The project is known as a presentation");
+  await guard.importDocxChecked();
+  check($("status-text").textContent === DOCX_IN_SLIDES, "The import from Word is refused with a reason");
+  $("rb-tab-file").click();
+  check($("wb-docx").disabled && $("wb-docx").title === DOCX_IN_SLIDES, "The Backstage dims the import and says why");
+  check($("wb-details").textContent === "Údaje prezentace…" && detailsWords() === "Údaje prezentace", "The details of a presentation are called Údaje prezentace: " + detailsWords());
+  document.querySelector("#wb-back").click();
+
+  step = "tracking from LaTeX mode";
+  const { trackPrefs } = await import("/src/track.ts");
+  trackPrefs.on = true;
+  // Native run 2026-12-22: tracking turned on in LaTeX mode, then back to Word mode with the caret moved in the source.
+  // The page was drawn again, but the Revize switch kept its old state (disabled) until a click into the text.
+  document.activeElement?.blur?.();
+  document.querySelector("#lab-modes [data-mode=latex]").click();
+  await settle();
+  view.dispatch({ changes: { from: 0, insert: "% x\n" } });
+  view.dispatch({ changes: { from: 0, to: 4, insert: "" }, selection: { anchor: 0 } });
+  redrawn = renders();
+  document.querySelector("#lab-modes [data-mode=word]").click();
+  await until(() => renders() > redrawn, "drawn again in Word mode");
+  check(!$("wv-track").disabled && $("wv-track").getAttribute("aria-pressed") === "true" && /nesledují/.test($("wv-track").title), "Right after the redraw, before any click into the text, the switch shows tracking on and can turn it off");
+  before = text();
+  tool(0, "copy").click();
+  await settle();
+  check(text() === before && /sledování/.test($("lab-projection-note").textContent), "With tracking on, slides do not change and the page says why");
+  await caretIn(title(), true);
+  await type("x");
+  check(text() === before, "With tracking on, nothing is written untracked into a presentation");
+  check(!$("wv-track").disabled && /nesledují/.test($("wv-track").title), "The switch is there to turn tracking off");
+  $("wv-track").click();
+  await until(() => !trackPrefs.on, "One click turns tracking off");
+  await caretIn(title(), true);
+  await type("!");
+  check(text().includes("\\begin{frame}{Cíl práce a cíle!}"), "Then the title takes text again");
+  await undoOnce();
+  check(text() === before, "and Zpět takes it back");
+
+  step = "save";
+  await saveFile();
+  const saved = writes.filter(([rel]) => rel === "main.tex").at(-1)?.[1] ?? "";
+  check(saved.includes("\\begin{frame}{Cíl práce a cíle}\r\n") && !/[^\r]\n/.test(saved), "Saved with the file's own CRLF line ends");
+  check(saved.startsWith("\\documentclass[aspect169]{tulpresentation}\r\n\\title{Moje prezentace}\r\n\\begin{document}\r\n\\TULtitleframe\r\n"), "The rest is kept byte for byte");
+
+  step = "an ordinary paper";
+  core.assignDirty(false);
+  disk = { "main.tex": "\\documentclass{article}\n\\begin{document}\nPrvní odstavec.\n\n\\begin{itemize}\n  \\item <5 stupňů\n\\end{itemize}\n\\end{document}\n", ".tulwriter/project.json": "{\"main\":\"main.tex\",\"template\":\"blank\"}" };
+  await project.openProject("C:/P2");
+  await until(() => document.querySelector("#lab-blocks .lab-structural .ProseMirror") && !$("lab-blocks").hasAttribute("data-slides"), "The paper is drawn without slides");
+  check($("lab-slides-intro").hidden && !starts().length, "No slide note and no slide cards");
+  check(!$("wv-track").disabled, "Tracking can be turned on in the drawn paper before any click into the text");
+  const paragraph = document.querySelector("#lab-blocks .lab-structural .ProseMirror");
+  await caretIn(paragraph, true);
+  check([...document.querySelectorAll("#word-toolbar [data-style]")].every(b => !b.disabled) && !$("wv-comment").disabled && !$("wi-pagebreak").disabled && !$("word-break").disabled, "Heading styles, comments, page breaks and line breaks work again");
+  check(getComputedStyle(document.querySelector("#lab-projection .lab-page")).minHeight !== "0px", "The A4 page is back");
+  await until(() => !guard.slidesProject(), "The article is not a presentation");
+  check(detailsWords() === "Údaje práce", "Another project, a paper: Údaje práce again: " + detailsWords());
+  $("rb-tab-file").click();
+  check($("wb-details").textContent === "Údaje práce…", "and in the Backstage too");
+  document.querySelector("#wb-back").click();
+
+  step = "another main file";
+  // A paper and the slides for its defence in one folder: the open one with \\documentclass is the main file.
+  core.assignDirty(false);
+  disk["obhajoba.tex"] = "\\documentclass{beamer}\n\\begin{document}\n\\begin{frame}{Cíl}\nText.\n\\end{frame}\n\\end{document}\n";
+  document.querySelector("#lab-modes [data-mode=latex]").click();
+  await project.openFile("obhajoba.tex");
+  await until(() => core.mainFile === "obhajoba.tex" && detailsWords() === "Údaje prezentace" && guard.slidesProject(), "The slides are the main file now: " + detailsWords());
+  await project.openFile("main.tex");
+  await until(() => core.mainFile === "main.tex" && detailsWords() === "Údaje práce" && !guard.slidesProject(), "and the paper again: " + detailsWords());
+  // The project closes: the words are those of a paper.
+  await project.openFile("obhajoba.tex");
+  await until(() => detailsWords() === "Údaje prezentace", "the slides once more");
+  await project.closeProject();
+  check(detailsWords() === "Údaje práce", "A closed project: Údaje práce: " + detailsWords());
+
+  step = "the thesis template";
+  // The real archive: its sample picture is found by \graphicspath of nastaveni/cesty-loga.tex, read by a file of the preamble.
+  const { default: archive } = await import("/resources/templates/thesis-tul.zip?url");
+  const zip = new DataView(await fetch(archive).then(r => r.arrayBuffer())), entries = {};
+  let end = zip.byteLength - 22;
+  while (zip.getUint32(end, true) !== 0x06054b50) end--;
+  for (let p = zip.getUint32(end + 16, true), i = zip.getUint16(end + 10, true); i > 0; i--) {
+    const [method, size, name, extra, comment, local] = [zip.getUint16(p + 10, true), zip.getUint32(p + 20, true), zip.getUint16(p + 28, true), zip.getUint16(p + 30, true), zip.getUint16(p + 32, true), zip.getUint32(p + 42, true)];
+    const rel = new TextDecoder().decode(new Uint8Array(zip.buffer, p + 46, name)).replaceAll("\\", "/");
+    p += 46 + name + extra + comment;
+    if (!/\.(tex|bib|png)$/.test(rel)) continue;
+    const data = new Uint8Array(zip.buffer, local + 30 + zip.getUint16(local + 26, true) + zip.getUint16(local + 28, true), size);
+    entries[rel] = method === 0 ? data : new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+  }
+  core.assignDirty(false);
+  disk = { ".tulwriter/project.json": "{\"main\":\"main.tex\",\"template\":\"tul-thesis\"}" };
+  for (const [rel, data] of Object.entries(entries)) if (!rel.endsWith(".png")) disk[rel] = new TextDecoder().decode(data);
+  const settings = ["nastaveni/balicky.tex", "nastaveni/udaje.tex", "nastaveni/cesty-loga.tex"];
+  Object.assign(projection, { thesis: true, setup: settings.map(rel => disk[rel]), files: settings.map(rel => ({ rel, text: disk[rel], problem: null })) });
+  const asked = [];
+  commands.lab_project_image = ({ candidates }) => {
+    asked.push(candidates);
+    const rel = candidates.find(c => entries[c]);
+    if (!rel) throw "Obrázek se v projektu nenašel.";
+    return { rel, data: [...entries[rel]] };
+  };
+  await project.openProject("C:/P3");
+  document.querySelector("#lab-modes [data-mode=word]").click();
+  const picture = () => document.querySelector("#lab-blocks .lab-fig-img");
+  await until(() => picture() && !picture().hidden && picture().naturalWidth > 0, "The sample picture of the template is on the page: " + JSON.stringify(asked));
+  check(document.querySelector("#lab-blocks .lab-fig-missing")?.hidden === true, "and nothing says that it is missing");
+  check(asked.length > 0 && asked.every(c => c.length <= 24), "At most 24 paths at once (PICTURE_CANDIDATES in hybrid_lab.rs)");
+  check(detailsWords() === "Údaje práce", "A thesis has Údaje práce");
+
+  step = "locked parts in a dark theme";
+  const { applyTheme, BUILT_IN, contrast } = await import("/src/themes.ts");
+  const hex = css => "#" + css.match(/[\d.]+/g).slice(0, 3).map(v => Number(v).toString(16).padStart(2, "0")).join("");
+  const locked = () => [...document.querySelectorAll("#lab-blocks .lab-paper-lock .lab-paper-chip")];
+  const look = chip => { const s = getComputedStyle(chip); return [hex(s.backgroundColor), hex(s.color)]; };
+  applyTheme(BUILT_IN.find(t => t.id === "tul-light"));
+  check(["Seznam literatury", "Začátek příloh", "Titulní list a prohlášení"].every(name => locked().some(chip => chip.textContent.includes(name))), "The page has its locked parts: " + locked().map(c => c.textContent).join(" | "));
+  check(locked().every(chip => look(chip).join() === "#f3f3f6,#555555"), "The light look is the same: " + locked().map(look).join(" | "));
+  applyTheme(BUILT_IN.find(t => t.id === "tul-dark"));
+  check(locked().every(chip => { const [bg, fg] = look(chip); return contrast(bg, "#191b24") < 2 && contrast(fg, bg) >= 4.5; }), "Dark bars with readable text: " + locked().map(look).join(" | "));
+
+  step = "slides in a thesis project";
+  core.assignDirty(false);
+  disk["obhajoba.tex"] = "\\documentclass{beamer}\n\\begin{document}\nText.\n\\end{document}\n";
+  document.querySelector("#lab-modes [data-mode=latex]").click();
+  await project.openFile("obhajoba.tex");
+  await until(() => guard.slidesProject(), "The open main file is a presentation");
+  check(detailsWords() === "Údaje práce", "The form still edits the thesis: " + detailsWords());
+  core.assignDirty(false);
+  recovery.dismissDraftOffer?.();
+  result.textContent = JSON.stringify(failures.length ? { ok: false, error: failures.join("\n") } : { ok: true, checks });
+} catch (error) { result.textContent = JSON.stringify({ ok: false, error: `${step}: ${error?.stack || error}\n${failures.join("\n")}` }); }
+</script>

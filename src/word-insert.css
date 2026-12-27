@@ -13,7 +13,7 @@
 .wi-seg button:last-child{border-right:0}
 .wi-seg button[aria-checked=true]{background:#4b3a9c;color:#fff}
 .wi-palette{display:flex;gap:4px;flex-wrap:wrap;margin:4px 0 4px 100px}
-.wi-palette button{border:1px solid #ccc;border-radius:4px;background:#fff;padding:3px 8px;font:14px "Cambria Math",Georgia,serif;cursor:pointer}
+.wi-palette button{border:1px solid #ccc;border-radius:4px;background:#fff;color:#222;padding:3px 8px;font:14px "Cambria Math",Georgia,serif;cursor:pointer}
 .wi-palette button:hover{background:#efeaff;border-color:#4b3a9c}
 .wi-preview{border:1px dashed #bbb;border-radius:6px;padding:12px;min-height:54px;text-align:center;background:#fafafe;overflow-x:auto}
 .wi-buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
@@ -35,43 +35,44 @@
 .wi-symbols button:hover,.wi-symbols button:focus{background:#efeaff;border-color:#4b3a9c}
 .wi-symbols .wi-math{font-style:italic;color:#3a2d80}
 
-/* Objects on the page; the numbers are the template's (WORD-NUM-001), shown from data-num. */
+/* Objects on the page; the numbers are the template's (WORD-NUM-001), shown from data-num.
+   The page follows the theme (dark too): its colours come from the theme or are tints of it (AUDIT-001). */
 #lab-blocks{counter-reset:lab-fn}
 .lab-page .lab-object[data-object]{padding:2px 0;margin:2px 0}
 /* The tools and the source link float, so a hidden row never leaves an empty gap in the page. */
 .lab-page .lab-object:is([data-object],[data-word=pagebreak])>.lab-source-link{position:absolute;right:0;bottom:0;background:var(--panel);z-index:1}
-.lab-page .lab-object[data-object]:hover{background:#f7f5ff}
+.lab-page .lab-object[data-object]:hover{background:color-mix(in srgb,var(--accent) 6%,transparent)}
 .lab-eq{display:block;width:100%;position:relative;border:0;background:none;padding:6px 52px;margin:0;color:inherit;cursor:pointer;font:inherit;text-align:center;border-radius:4px}
-.lab-eq:hover,.lab-eq:focus-visible{outline:1px dashed #4b3a9c;outline-offset:2px}
+.lab-eq:hover,.lab-eq:focus-visible{outline:1px dashed var(--accent);outline-offset:2px}
 .lab-eq.numbered::after{content:"(" attr(data-num) ")";position:absolute;right:4px;top:50%;transform:translateY(-50%);font-style:normal}
 .lab-eq .katex-display{margin:0}
 .lab-table{border-collapse:collapse;margin:6px auto 4px;font-size:.95em}
 .lab-table td,.lab-table th{border:1px solid #888;padding:4px 14px;min-width:3em;text-align:left;vertical-align:top}
-.lab-table th{font-weight:700;background:#f3f3f6}
-.lab-table td:focus,.lab-table th:focus{outline:2px solid #4b3a9c;outline-offset:-2px;background:#f6f3ff}
-.lab-cap{text-align:center;font-size:.86em;color:#444;margin:2px 0 6px}
+.lab-table th{font-weight:700;background:color-mix(in srgb,var(--fg) 6%,transparent)}
+.lab-table td:focus,.lab-table th:focus{outline:2px solid var(--accent);outline-offset:-2px;background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.lab-cap{text-align:center;font-size:.86em;color:var(--fg-dim);margin:2px 0 6px}
 .lab-cap-table::before{content:"Tabulka ";font-weight:600}
 .lab-cap-figure::before{content:"Obrázek ";font-weight:600}
 .lab-cap-num{font-weight:600}
 .lab-cap-num::before{content:attr(data-num)}
-.lab-cap-num::after{content:": ";white-space:pre;color:#444}
+.lab-cap-num::after{content:": ";white-space:pre}
 /* old: from the last compile, the text changed since. new: not numbered by the template yet. */
-.lab-cap-num[data-number=old]::before,.lab-ref[data-number=old] .lab-num,.lab-eq[data-number=old]::after{color:#73737d;border-bottom:2px dotted #b58a00}
+.lab-cap-num[data-number=old]::before,.lab-ref[data-number=old] .lab-num,.lab-eq[data-number=old]::after{color:var(--muted);border-bottom:2px dotted #b58a00}
 .lab-cap-num[data-number=new]::before,.lab-ref[data-number=new] .lab-num,.lab-eq[data-number=new]::after{background:#fff2c4;color:#6b4f00;border-radius:3px;padding:0 4px}
 /* WORD-UNLOCK-003: pictures side by side (subfigure, minipage), each with its caption and its own number or letter. */
 .lab-fig-parts{display:flex;flex-wrap:wrap;justify-content:center;align-items:flex-end;gap:12px}
 .lab-fig-part{flex:1 1 40%;min-width:160px;max-width:100%}
 .lab-part-num{font-weight:600}
 .lab-part-num::before{content:attr(data-num)}
-.lab-part-num::after{content:": ";white-space:pre;color:#444}
+.lab-part-num::after{content:": ";white-space:pre}
 .lab-cap-part .lab-part-num::after{content:" "}
-.lab-part-num[data-number=old]::before{color:#73737d;border-bottom:2px dotted #b58a00}
+.lab-part-num[data-number=old]::before{color:var(--muted);border-bottom:2px dotted #b58a00}
 .lab-part-num[data-number=new]::before{background:#fff2c4;color:#6b4f00;border-radius:3px;padding:0 4px}
 .lab-cap-text{outline:none;border-bottom:1px dashed transparent;padding:0 2px}
 .lab-cap-text:hover{border-bottom-color:#aaa}
-.lab-cap-text:focus{border-bottom-color:#4b3a9c;background:#f6f3ff}
+.lab-cap-text:focus{border-bottom-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
 .lab-page .lab-object img.lab-fig-img{display:block;margin:4px auto;max-width:100%;height:auto;cursor:default}
-.lab-fig-missing{text-align:center;color:#b3261e;font-size:.85em;padding:12px;border:1px dashed #d99}
+.lab-fig-missing{text-align:center;color:var(--err);font-size:.85em;padding:12px;border:1px dashed #d99}
 .lab-obj-tools{position:absolute;z-index:5;top:calc(100% - 2px);left:50%;transform:translateX(-50%);width:max-content;max-width:100%;display:flex;gap:4px;flex-wrap:wrap;justify-content:center;align-items:center;padding:3px 6px;background:#fff;border:1px solid #d6d4e2;border-radius:6px;box-shadow:0 3px 10px #0002;font:12px "Segoe UI",system-ui,sans-serif;color:#555;visibility:hidden;opacity:0;transition:opacity .12s,visibility 0s}
 /* A short delay: passing the mouse over an object to the text below must not put the buttons in the way. */
 .lab-object[data-object]:hover .lab-obj-tools{visibility:visible;opacity:1;transition-delay:.25s}
@@ -85,28 +86,37 @@
 
 /* Inline atoms inside the text. */
 .lab-math{cursor:pointer;padding:0 1px;border-radius:3px}
-.lab-math:hover{background:#efeaff}
-sup.lab-fn{counter-increment:lab-fn;color:#4b3a9c;font:700 .7em "Segoe UI",system-ui,sans-serif;cursor:pointer;padding:0 1px}
+.lab-math:hover{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+sup.lab-fn{counter-increment:lab-fn;color:var(--accent);font:700 .7em "Segoe UI",system-ui,sans-serif;cursor:pointer;padding:0 1px}
 sup.lab-fn::before{content:counter(lab-fn)}
-sup.lab-fn:hover{background:#efeaff;border-radius:3px}
-.lab-footnotes{border-top:1px solid #bbb;width:40%;margin:22px 0 0;padding:6px 0 0 1.6em;font-size:.8em;color:#444}
+.lab-foreign-table sup.lab-fn{cursor:help}
+sup.lab-fn:hover{background:color-mix(in srgb,var(--accent) 14%,transparent);border-radius:3px}
+.lab-footnotes{border-top:1px solid #bbb;width:40%;margin:22px 0 0;padding:6px 0 0 1.6em;font-size:.8em;color:var(--fg-dim)}
 .lab-footnotes li{margin:2px 0}
 /* WORD-UNLOCK-001: figures, tables and formulas the author wrote; only their marked places can be edited. */
 .lab-cap-rich{display:inline-block;outline:none;border-bottom:1px dashed #aaa;padding:0 2px;min-width:4em;text-align:left;vertical-align:top}
 .lab-cap-rich .ProseMirror{outline:none;white-space:pre-wrap}
 .lab-cap-rich .ProseMirror p{margin:0}
-.lab-cap-rich:focus-within{border-bottom-color:#4b3a9c;background:#f6f3ff}
-.lab-cap-locked{color:#555}
+.lab-cap-rich:focus-within{border-bottom-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.lab-cap-locked{color:var(--fg-dim)}
 .lab-foreign-table td.lab-cell-bold{font-weight:700}
 .lab-foreign-table td.lab-cell-italic{font-style:italic}
-.lab-foreign-table td.lab-cell-locked{background:#eeedf3;color:#555;cursor:not-allowed}
-.lab-obj-note{text-align:center;font-size:.78em;color:#666;margin:0 0 6px;padding:0 7.5em;white-space:normal;overflow-wrap:anywhere}
+.lab-cell-bold{font-weight:700}.lab-cell-italic{font-style:italic}.lab-cell-smallcaps{font-variant:small-caps}.lab-cell-underline{text-decoration:underline}.lab-cell-mono{font-family:Consolas,monospace}
+/* The dash of the PDF over the two hyphens of a cell that can be typed into; with the caret in it the hyphens are seen again. */
+.lab-cell-dash{position:relative;letter-spacing:-.0833em;-webkit-text-fill-color:transparent}
+.lab-cell-dash::before{content:attr(data-shown)/"";position:absolute;left:0;top:0;line-height:normal;letter-spacing:0;white-space:pre;-webkit-text-fill-color:currentcolor;pointer-events:none}
+td:focus .lab-cell-dash{letter-spacing:inherit;-webkit-text-fill-color:currentcolor}
+td:focus .lab-cell-dash::before{content:none}
+/* A formula in a cell is no higher than its signs, so the row stays as high as in the PDF. */
+.lab-page.lab-pdf .lab-foreign-table td .katex{line-height:0}
+.lab-foreign-table td.lab-cell-locked{background:var(--lock-bg,#eeedf3);color:var(--lock-label,#555);cursor:not-allowed}
+.lab-obj-note{text-align:center;font-size:.78em;color:var(--muted);margin:0 0 6px;padding:0 7.5em;white-space:normal;overflow-wrap:anywhere}
 /* WORD-UNLOCK-002: a formula in a cell of the author's table opens the formula dialog. */
 .lab-foreign-table td.lab-cell-math{cursor:pointer}
 .lab-foreign-table td.lab-cell-math:hover,.lab-foreign-table td.lab-cell-math:focus{outline:2px solid #b9b0e6;outline-offset:-2px}
 .lab-foreign-table td.lab-cell-locked:focus{outline:2px solid #d6d4e2;outline-offset:-2px}
 /* Row numbers of align and gather from a compile of an older text: dotted like the other old numbers. */
-.lab-eq-rows[data-rows-state=old] .katex-tag .mord.text{color:#73737d;border-bottom:2px dotted #b58a00}
+.lab-eq-rows[data-rows-state=old] .katex-tag .mord.text{color:var(--muted);border-bottom:2px dotted #b58a00}
 
 /* ACADEMIC-001: the formula written as on paper (MathLive) */
 .wi-visual{min-height:52px;display:flex;align-items:center;width:100%;min-width:0}

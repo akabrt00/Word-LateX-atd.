@@ -91,6 +91,12 @@
 #ws-zoom { width: 100px; margin: 0; accent-color: #fff; }
 #ws-zoom-label { min-width: 5.5em; text-align: right; }
 
+/* The zoom stays whole: the items beside it get shorter instead. */
+@media (max-width: 1100px) {
+  :root[data-lab-mode=word] #ws-status { gap: 10px; }
+  #ws-status #ws-lang { display: none; }
+  #ws-status > :is(.ws-item, #ws-page, #lab-paper-share) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
 @media (max-width: 900px) {
   #ws-search-slot #word-find { width: 160px; }
   #ws-title .ws-title-meta, #ws-status #ws-lang { display: none; }

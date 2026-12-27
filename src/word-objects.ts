@@ -194,6 +194,26 @@ export function newTable(rows: number, columns: number, header: boolean): TableO
   return { type: "table", rows: cells, header, caption: "Popisek tabulky", placement: "htbp" };
 }
 
+export type FixedCell = { row: number; column: number; text: string; why: string };
+/**
+ * A table just typed, made fit for the source: only the cells that cannot be written (an empty header cell, a text too
+ * long) and such a caption get back what they had in "previous" (a table of the same shape); everything else stays.
+ */
+export function repairTable(next: TableObject, previous: TableObject): { table: TableObject; fixed: FixedCell[] } {
+  const fixed: FixedCell[] = [];
+  const refusal = (text: string) => { try { encodePlain(text); return null; } catch (e) { return (e as Error).message; } };
+  const rows = next.rows.map((cells, row) => cells.map((text, column) => {
+    const why = next.header && row === 0 && !text && next.span?.[0]?.[column] !== 0 ? "Buňka záhlaví nesmí být prázdná." : refusal(text);
+    if (!why) return text;
+    const back = previous.rows[row]?.[column] || (next.header && row === 0 ? `Sloupec ${column + 1}` : "");
+    fixed.push({ row, column, text: back, why });
+    return back;
+  }));
+  const caption = next.caption.trim() && !refusal(next.caption) ? next.caption : previous.caption;
+  return { table: fixed.length || caption !== next.caption ? { ...next, rows, caption } : next, fixed };
+}
+export const repairNote = (fixed: FixedCell[]) => fixed.map(f => `${f.why} Do buňky ${f.row + 1}, ${f.column + 1} se vrátil ${f.text ? `text „${f.text.slice(0, 40)}${f.text.length > 40 ? "…" : ""}“` : "prázdný text"}.`).join(" ") + " Ostatní buňky zůstaly, jak jste je napsali.";
+
 /** Footnote text and inline maths as written inside a paragraph (see word-syntax.ts). */
 export const footnoteSource = (text: string) => {
   if (!text.trim()) throw Error("Poznámka pod čarou nesmí být prázdná.");

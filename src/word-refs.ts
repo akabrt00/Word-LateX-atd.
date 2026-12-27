@@ -1,11 +1,12 @@
 // WORD-REF-001: the Reference tab of Word mode: choosing a target, showing numbers, the menu of a reference.
 // The source change itself is made by the host (hybrid-modes.ts) as one undo step.
 import "./word-refs.css";
-import katex from "katex";
+import { drawMath } from "./word-math";
 import { refText, WORDS, prefixOf, type RefForm } from "./word-labels";
 import { referenceNumbers, UNKNOWN, type AuxNumbers, type NumberState } from "./word-numbers";
 import { PREFIX, type Target, type TargetKind } from "./word-targets";
 import { el, modal, row, segmented } from "./word-insert";
+import { appearance } from "./appearance";
 import type { RefClick } from "./word-edit";
 
 export type RefsHost = {
@@ -23,15 +24,16 @@ export let showMenu: (dom: HTMLElement, items: MenuItem[]) => void = () => {};
 let numbers = new Map<string, string>();
 let state: NumberState = "none";
 /** new: the template has not numbered it yet · old: from the last compile, the text changed since */
-const look = (number: string) => number === UNKNOWN ? "new" : state === "current" ? "now" : "old";
-const WHY: Record<string, string> = { new: "Číslo doplní příští překlad", old: "Číslo z minulého překladu, může se změnit", now: "Číslo určila šablona" };
+const look = (number: string) => number.includes(UNKNOWN) ? "new" : state === "current" ? "now" : "old";
+const OLD = "Číslo z minulého překladu, může se změnit", COUNTED = "Číslo spočítané z textu, potvrdí ho příští překlad";
+const WHY: Record<string, string> = { new: "Číslo doplní příští překlad", old: OLD, now: "Číslo určila šablona" };
 /** Shows the current number in one reference on the page. */
 export function paintRef(dom: HTMLElement) {
   const id = dom.dataset.ref!, number = numbers.get(id) ?? null;
   const text = refText(id, dom.dataset.form as RefForm, number), how = number === null ? "" : look(number);
-  if (dom.textContent === text && dom.dataset.number === how) return;
-  dom.dataset.number = how;
   const word = number === null || dom.dataset.form === "number" ? "" : WORDS[prefixOf(id)][dom.dataset.form === "lower" ? 0 : 1] + " ";
+  if (dom.textContent === (number === null ? text : word + text.slice(word.length)) && dom.dataset.number === how) return;
+  dom.dataset.number = how;
   if (number === null) dom.textContent = text;
   else dom.replaceChildren(word, el("span", { className: "lab-num", textContent: text.slice(word.length) }));
   dom.classList.toggle("missing", number === null);
@@ -57,9 +59,12 @@ export function countMissing(blocks: HTMLElement) {
   const text = `Chybějící (${missing})`;
   if (count && count.textContent !== text) count.textContent = text;
 }
-const MISSING = ".lab-ref.missing,.lab-cite.missing";
-export function setTargets(targets: Target[], blocks: HTMLElement, source: string, aux: AuxNumbers | null, now: NumberState) {
+/** Not those of protected paragraphs: the page can not change them. */
+const MISSING = ".lab-ref.missing:not(.pdf-locked *),.lab-cite.missing:not(.pdf-locked *)";
+/** `counted`: the numbers of a text that changed since the compile were counted from it (page-numbers.ts). */
+export function setTargets(targets: Target[], blocks: HTMLElement, source: string, aux: AuxNumbers | null, now: NumberState, counted = false) {
   state = now;
+  WHY.old = counted ? COUNTED : OLD;
   numbers = referenceNumbers(targets, source, aux);
   const shown = blocks.querySelectorAll<HTMLElement>(".lab-ref");
   shown.forEach(paintRef);
@@ -89,7 +94,7 @@ export function refDialog(targets: Target[], context: { before: string; current:
     list.replaceChildren(...items.map(t => {
       const what = t.kind === "equation" ? `Rovnice (${t.number})` : t.kind === "heading" ? (t.number === UNKNOWN ? t.title : `${t.number} ${t.title}`) : `${NAMES[t.kind]} ${t.number}`;
       const small = el("small", { textContent: t.kind === "heading" ? "nadpis" : t.title });
-      if (t.kind === "equation") small.innerHTML = katex.renderToString(t.title, { throwOnError: false });
+      if (t.kind === "equation") small.innerHTML = drawMath(t.title);
       const item = el("button", { type: "button", className: "wr-item" }, el("i", { textContent: ICONS[t.kind] }), el("span", {}, el("b", { textContent: what }), small));
       item.dataset.kind = t.kind;
       item.setAttribute("role", "option");
@@ -156,8 +161,10 @@ export function initWordRefs(host: RefsHost) {
     const box = dom.getBoundingClientRect();
     menu.hidden = false;
     anchor = { dom, top: box.top, left: box.left };
-    menu.style.left = `${Math.round(Math.min(box.left, innerWidth - menu.offsetWidth - 8))}px`;
-    menu.style.top = `${Math.round(Math.min(box.bottom + 4, innerHeight - menu.offsetHeight - 8))}px`;
+    // The size of the interface zooms the window: the place read has it, the place written gets it.
+    const zoom = appearance.uiScale || 1;
+    menu.style.left = `${Math.round(Math.min(box.left / zoom, innerWidth / zoom - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${Math.round(Math.min(box.bottom / zoom + 4, innerHeight / zoom - menu.offsetHeight - 8))}px`;
     (menu.querySelector("button:not(:disabled)") as HTMLElement | null)?.focus({ preventScroll: true });
   };
   document.addEventListener("word-ref", event => {

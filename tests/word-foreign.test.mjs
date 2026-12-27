@@ -2,12 +2,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import * as State from 'prosemirror-state';
 import {decodeForeign,decodeText,encodeText,foreignMathOk,foreignWithLabel,replacePlace,scanForeign,shownMath} from '../src/word-foreign.ts';
-import {movePieces,objectEdit,paperLook,readField,readPaper,readRules} from '../src/word-paper.ts';
+import {movePieces,objectEdit,paperEdit,paperLook,readField,readPaper,readRules} from '../src/word-paper.ts';
 import {setThesis} from '../src/word-headings.ts';
-import {setPaper} from '../src/word-syntax.ts';
+import {setPaper,wordSchema} from '../src/word-syntax.ts';
+import {encodeGroup} from '../src/word-structure.ts';
 import {setImportedLists} from '../src/word-lists.ts';
-import {scanTargets,withLabel} from '../src/word-targets.ts';
+import {refNodes,scanTargets,withLabel} from '../src/word-targets.ts';
 
 const CHAPTER=readFileSync(new URL('./fixtures/overleaf-kapitola.tex',import.meta.url),'utf8');
 const paper=run=>{setThesis(true);setPaper(true);setImportedLists(true);try{return run();}finally{setThesis(false);setPaper(false);setImportedLists(false);}};
@@ -209,4 +211,27 @@ test('review: rule widths, starred row ends, unnumbered formulas, commands that 
   assert.ok(replacePlace(fig,c,L('Popis $U$ podle @cite{a}')));
   // 6. A caption or a picture nested in a group of a table makes the table protected.
   assert.equal(decodeForeign(L('@begin{table}\n{@centering@caption{A}}@caption{B}\n@begin{tabular}{l}\nx\n@end{tabular}\n@end{table}')),null);
+}));
+
+test('every target with a label of the author can really be referenced: only its \\ref is added (AUDIT-001)',()=>paper(()=>{
+  const targets=scanTargets(SOURCE).filter(t=>t.id), rules=readRules(SOURCE,[]);
+  assert.deepEqual(targets.map(t=>t.id),['kap:mereni','fig:obvod','fig:graf','tab:vysledky','eq:ohm']);
+  const want={'kap:mereni':'kapitola~\\ref{kap:mereni}','fig:obvod':'obrázek~\\ref{fig:obvod}','fig:graf':'obrázek~\\ref{fig:graf}','tab:vysledky':'tabulka~\\ref{tab:vysledky}','eq:ohm':'rovnice~(\\ref{eq:ohm})'};
+  const run=readPaper(SOURCE,[]).runs.find(r=>r.model&&r.block.text.includes('Měřicí obvod')), at=SOURCE.indexOf('Měřicí obvod');
+  const insert=nodes=>{
+    // In front of the paragraph, as the caret would be there.
+    let pos=0;run.model.forEach((n,offset)=>{if(n.textContent.startsWith('Měřicí'))pos=offset+1;});
+    const {EditorState}=State, state=EditorState.create({doc:run.model});
+    const doc=state.tr.insert(pos,[...nodes,wordSchema.text(' ')]).doc;
+    const e=paperEdit(SOURCE,[],run.block,encodeGroup(doc),rules);
+    return SOURCE.slice(0,e.from)+e.insert+SOURCE.slice(e.to);
+  };
+  for(const t of targets){
+    const next=insert(refNodes(t.id,t.kind,'lower'));
+    assert.equal(next,SOURCE.slice(0,at)+want[t.id]+' '+SOURCE.slice(at),t.id);
+  }
+  const eq=targets.at(-1);
+  assert.ok(insert(refNodes(eq.id,eq.kind,'number')).includes('(\\ref{eq:ohm}) Měřicí'));
+  assert.ok(insert(refNodes('fig:graf','figure','upper')).includes('Obrázek~\\ref{fig:graf} Měřicí'));
+  assert.throws(()=>refNodes('fig:a}b','figure','lower'));
 }));

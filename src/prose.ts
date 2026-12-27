@@ -20,7 +20,7 @@ const CODE_ENV = "verbatim|lstlisting|minted|tikzpicture|tabular";
 const OPAQUE =
   "label|ref|eqref|autoref|cref|Cref|pageref|nameref|vref|cite[a-zA-Z]*|parencite|textcite|autocite|footcite|nocite|" +
   "includegraphics|usepackage|RequirePackage|documentclass|begin|end|input|include|subfile|bibliography|" +
-  "bibliographystyle|nbfig|nbval|nbtable|url|newcommand|renewcommand|setlength|vspace|hspace|texttt|verb|color";
+  "bibliographystyle|printbibliography|nbfig|nbval|nbtable|url|newcommand|renewcommand|setlength|vspace|hspace|texttt|verb|color";
 
 /** The text with everything that is not prose blanked out, same length as the input. */
 export function maskProse(text: string, kind: ProseKind): string {
@@ -34,6 +34,8 @@ export function maskProse(text: string, kind: ProseKind): string {
     .replace(/\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)/g, blank)
     .replace(/\$\$[\s\S]*?\$\$/g, blank)
     .replace(/(^|[^\\])(\$[^$\n]*\$)/g, (_m, lead: string, math: string) => lead + blank(math))
+    // Where a float may stand: \begin{table}[ht].
+    .replace(/\\begin\{[^{}]*\}\[[!htbpHc\s]+\]/g, blank)
     .replace(new RegExp(`\\\\(?:${OPAQUE})\\*?(?:\\s*\\[[^\\]]*\\])*(?:\\s*\\{[^{}]*\\})*`, "g"), blank)
     .replace(/\\[a-zA-Z@]+\*?|\\./g, blank);
   return t;
@@ -47,6 +49,10 @@ export function countWords(text: string, kind: ProseKind): number {
 
 export interface WordSpan { word: string; from: number; to: number; }
 
+// A formula right before or after a word, also with a hyphen between ($n$-tý, $x$ová): the letters are its ending.
+const AFTER_MATH = /(?:(?<!\\)\$|\\\))[-\u2010\u2011]*$/u;
+const BEFORE_MATH = /^[-\u2010\u2011]*(?:\$|\\\()/u;
+
 /** Words to spell-check, with their positions: letters only, no acronyms, nothing one letter long. */
 export function spellWords(text: string, kind: ProseKind): WordSpan[] {
   const out: WordSpan[] = [];
@@ -57,7 +63,18 @@ export function spellWords(text: string, kind: ProseKind): WordSpan[] {
     const before = text[m.index! - 1] ?? " ";
     const after = text[m.index! + word.length] ?? " ";
     if (/[\p{N}_]/u.test(before) || /[\p{N}_]/u.test(after)) continue;
-    out.push({ word, from: m.index!, to: m.index! + word.length });
+    const end = m.index! + word.length;
+    if (kind === "tex" && (AFTER_MATH.test(text.slice(Math.max(0, m.index! - 6), m.index!)) || BEFORE_MATH.test(text.slice(end, end + 6)))) continue;
+    out.push({ word, from: m.index!, to: end });
   }
   return out;
+}
+
+/** Words the student ignored or added in this session, shared by Word mode and the LaTeX editor. */
+export const sessionWords = new Set<string>();
+/** Fired on the document after a word was ignored or added, so the other editor drops its underline too. */
+export const OWN_WORD_EVENT = "spell-own-word";
+/** Ignored or added, also with a capital first letter (at the start of a sentence), as the Windows side takes it. */
+export function acceptedWord(word: string, own: ReadonlySet<string> = sessionWords): boolean {
+  return own.has(word) || own.has(word.charAt(0).toLocaleLowerCase("cs") + word.slice(1));
 }

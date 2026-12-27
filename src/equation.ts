@@ -5,47 +5,10 @@ import type { EditorView } from "@codemirror/view";
 import katex from "katex";
 import { setStatus } from "./core";
 import { activeEditor, closeSide, showInSide } from "./split";
+import { mathBodyAt, rowsKeepTheirOwn, type MathBody } from "./equation-source";
 
-/** The maths around `pos`: where its body is, and what wraps it. */
-export interface MathBody {
-  /** The body inside the delimiters or environment. */
-  from: number;
-  to: number;
-  body: string;
-  /** "inline", "display", or an environment name. */
-  kind: string;
-  /** \label{…} and \nonumber kept out of the visual editor and put back at the end. */
-  keep: string;
-}
-
-const ENVS = "equation|align|gather|multline|eqnarray|displaymath|alignat|flalign";
 // Environments that align on &: the visual editor sees them as their "ed" forms.
 const INNER: Record<string, string> = { align: "aligned", alignat: "aligned", flalign: "aligned", eqnarray: "aligned", gather: "gathered" };
-
-/** The formula containing `pos`. Pure. */
-export function mathBodyAt(doc: string, pos: number): MathBody | null {
-  const patterns: [RegExp, (m: RegExpExecArray) => [number, string]][] = [
-    [new RegExp(`\\\\begin\\{(${ENVS})(\\*?)\\}([\\s\\S]*?)\\\\end\\{\\1\\2\\}`, "g"), (m) => [m[0].indexOf("}") + 1, m[1] + m[2]]],
-    [/\\\[([\s\S]*?)\\\]/g, () => [2, "display"]],
-    [/\$\$([\s\S]*?)\$\$/g, () => [2, "display"]],
-    [/\\\(([\s\S]*?)\\\)/g, () => [2, "inline"]],
-    [/(?<![\\$])\$((?:\\.|[^$\\\n])+)\$(?!\$)/g, () => [1, "inline"]],
-  ];
-  for (const [re, describe] of patterns) {
-    for (let m = re.exec(doc); m; m = re.exec(doc)) {
-      const end = m.index + m[0].length;
-      if (pos < m.index || pos > end) continue;
-      const [lead, kind] = describe(m);
-      const inner = m[3] ?? m[1];
-      const from = m.index + (m[3] !== undefined ? m[0].indexOf(inner, lead) : lead);
-      const to = from + inner.length;
-      const keep = (inner.match(/\\label\{[^}]*\}|\\nonumber|\\notag/g) ?? []).join(" ");
-      const body = inner.replace(/\\label\{[^}]*\}|\\nonumber|\\notag/g, "").trim();
-      return { from, to, body, kind, keep };
-    }
-  }
-  return null;
-}
 
 let mathlive: Promise<typeof import("mathlive")> | null = null;
 /** MathLive, set up to use the KaTeX fonts the app already has and to stay quiet. */
@@ -157,8 +120,8 @@ export async function editEquation() {
   }
   const pos = editor.state.selection.main.head;
   let math = mathBodyAt(editor.state.doc.toString(), pos);
-  if (math && /^(align|alignat|flalign|eqnarray|gather)\*?$/.test(math.kind) && (math.keep.match(/\\label/g) ?? []).length > 1) {
-    setStatus("This environment labels several lines; edit it in the source so each label stays on its line");
+  if (math && rowsKeepTheirOwn(math)) {
+    setStatus("This environment labels or numbers its lines one by one; edit it in the source so each label stays on its line");
     return;
   }
   if (!math) {

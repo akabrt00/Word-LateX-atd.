@@ -1,9 +1,8 @@
 // Data files (.csv, .tsv): a sortable table, a quick plot of one column against another, and
 // a way to put the table into the paper as LaTeX.
-import { invoke } from "@tauri-apps/api/core";
 import { $, mainFile, root, setStatus } from "./core";
 import { revealLine } from "./project";
-import { documentProgress } from "./document-progress";
+import { changeFile } from "./external-write";
 
 export const DATA_FILE = /\.(csv|tsv)$/i;
 
@@ -304,23 +303,17 @@ export function showData(rel: string, text: string) {
 // Adds a table environment for this data to the paper, just before \end{document}.
 async function insertTable(rel: string, table: Table) {
   if (!root) return;
-  let tex: string;
-  try {
-    tex = await invoke<string>("read_file", { root, rel: mainFile });
-  } catch {
-    setStatus(`Couldn't find ${mainFile} to insert into`, "err");
-    return;
-  }
   const name = rel.slice(rel.lastIndexOf("/") + 1).replace(/\.\w+$/, "");
   const label = name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
   const block = `\\begin{table}[ht]\n  \\centering\n${toLatex(table)}\n  \\caption{}\n  \\label{tab:${label}}\n\\end{table}\n\n`;
-  const end = tex.lastIndexOf("\\end{document}");
-  const next = end === -1 ? tex.replace(/\n*$/, "\n\n") + block : tex.slice(0, end) + block + tex.slice(end);
+  let next = "";
   try {
-    await invoke("write_file", { root, rel: mainFile, content: next });
-    documentProgress.invalidate();
+    await changeFile(mainFile, (tex) => {
+      const end = tex.lastIndexOf("\\end{document}");
+      return next = end === -1 ? tex.replace(/\n*$/, "\n\n") + block : tex.slice(0, end) + block + tex.slice(end);
+    });
   } catch (e) {
-    setStatus(`Couldn't update ${mainFile}: ${e}`, "err");
+    setStatus(`Couldn't update ${mainFile}: ${e instanceof Error ? e.message : e}`, "err");
     return;
   }
   const line = next.slice(0, next.indexOf(`\\label{tab:${label}}`)).split("\n").length;

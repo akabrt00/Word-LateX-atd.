@@ -99,7 +99,8 @@ try {
   reset(); workflow.saveError = "FILE_CONFLICT: source changed";
   await compile();
   check(workflow.calls.join("|") === "save" && !preview.lastPdf, "Main save conflict never compiles or displays a new PDF");
-  check(status().includes("FILE_CONFLICT"), "Save conflict stays visible to the user");
+  // AUDIT-001 ux-a11y-4: the reason stays visible, the internal FILE_CONFLICT code does not.
+  check(status().includes("source changed") && !status().includes("FILE_CONFLICT"), "Save conflict stays visible to the user");
   check(!document.getElementById("btn-compile").disabled && !document.querySelector("[data-create-pdf]").disabled, "Failed save allows a retry from either action");
 
   reset(); workflow.sideError = "Side file changed"; await compile();

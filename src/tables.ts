@@ -5,201 +5,9 @@
 import { EditorView } from "@codemirror/view";
 import { setStatus } from "./core";
 import { activeEditor, closeSide, showInSide } from "./split";
-
-const ENVS = "tabular\\*?|tabularx|longtable|array";
-const RULE = /^\s*(\\(?:hline|toprule|midrule|bottomrule)\b|\\c(?:mid)?(?:line|rule)(?:\([^)]*\))?\{[^}]*\})\s*/;
-
-interface Row { rules: string[]; cells: string[]; /** Space after the row's \\, like [2pt]. */ gap?: string; }
-interface Table {
-  /** Everything before the column spec: \begin{tabular}[t] */
-  head: string;
-  /** The column spec, e.g. "lcr" or "@{}l S[table-format=1.2]@{}". */
-  spec: string;
-  rows: Row[];
-  /** Rules after the last row (\bottomrule). */
-  tail: string[];
-  env: string;
-}
-
-/** Split on `sep` at brace depth 0, skipping escaped characters. */
-function splitTop(text: string, sep: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === "\\") {
-      if (sep === "\\\\" && text[i + 1] === "\\" && depth === 0) {
-        out.push(text.slice(start, i));
-        i++;
-        start = i + 1;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (ch === "{") depth++;
-    else if (ch === "}") depth--;
-    else if (ch === "%") {
-      const nl = text.indexOf("\n", i);
-      i = nl < 0 ? text.length : nl;
-    } else if (depth === 0 && sep === "&" && ch === "&") {
-      out.push(text.slice(start, i));
-      start = i + 1;
-    }
-  }
-  out.push(text.slice(start));
-  return out;
-}
-
-/** Read the braced group starting at `at` ("{...}"), returning its inside and the index after it. */
-function group(text: string, at: number): [string, number] | null {
-  if (text[at] !== "{") return null;
-  let depth = 0;
-  for (let i = at; i < text.length; i++) {
-    if (text[i] === "\\") { i++; continue; }
-    if (text[i] === "{") depth++;
-    else if (text[i] === "}" && --depth === 0) return [text.slice(at + 1, i), i + 1];
-  }
-  return null;
-}
-
-/** Columns in a spec: letters (l c r p{} m{} b{} X S[]…), ignoring rules and @{} / >{} / <{}. */
-export function specColumns(spec: string): string[] {
-  const cols: string[] = [];
-  for (let i = 0; i < spec.length; i++) {
-    const ch = spec[i];
-    if (/[|\s]/.test(ch)) continue;
-    if ("@!><".includes(ch)) {
-      const g = group(spec, i + 1);
-      if (g) i = g[1] - 1;
-      continue;
-    }
-    if (ch === "*") {
-      const n = group(spec, i + 1);
-      const what = n && group(spec, n[1]);
-      if (n && what) {
-        for (let k = 0; k < Number(n[0]); k++) cols.push(...specColumns(what[0]));
-        i = what[1] - 1;
-      }
-      continue;
-    }
-    let col = ch;
-    const opt = /^\[[^\]]*\]/.exec(spec.slice(i + 1));
-    if (opt) { col += opt[0]; i += opt[0].length; }
-    const arg = group(spec, i + 1);
-    if (arg && /[pmbwW]/.test(ch)) { col += `{${arg[0]}}`; i = arg[1] - 1; }
-    cols.push(col);
-  }
-  return cols;
-}
-
-export function parseTable(src: string): Table | null {
-  const begin = new RegExp(`^\\\\begin\\{(${ENVS})\\}`).exec(src);
-  if (!begin) return null;
-  let at = begin[0].length;
-  if (begin[1] === "tabular*" || begin[1] === "tabularx") {
-    const width = group(src, at);
-    if (!width) return null;
-    at = width[1];
-  }
-  const pos = /^\s*\[[^\]]*\]/.exec(src.slice(at));
-  if (pos) at += pos[0].length;
-  const spec = group(src, at);
-  if (!spec) return null;
-  const end = src.lastIndexOf(`\\end{${begin[1]}}`);
-  if (end < 0) return null;
-  const head = src.slice(0, at).trimEnd();
-  const rows: Row[] = [];
-  let pending: string[] = [];
-  for (let chunk of splitTop(src.slice(spec[1], end), "\\\\")) {
-    // an optional [2pt] after \\ belongs to the row before it
-    const gap = /^\s*(\[[^\]]*\])/.exec(chunk);
-    if (gap && rows.length) {
-      rows[rows.length - 1].gap = gap[1];
-      chunk = chunk.slice(gap[0].length);
-    }
-    let m: RegExpExecArray | null;
-    while ((m = RULE.exec(chunk))) {
-      pending.push(m[1]);
-      chunk = chunk.slice(m[0].length);
-    }
-    if (!chunk.trim()) continue;
-    rows.push({ rules: pending, cells: splitTop(chunk, "&").map((c) => c.trim()) });
-    pending = [];
-  }
-  return { head, spec: spec[0], rows, tail: pending, env: begin[1] };
-}
-
-/** How many columns a cell covers: \multicolumn{3}{c}{…} covers three. */
-const spanOf = (cell: string) => Number(/^\\multicolumn\{(\d+)\}/.exec(cell)?.[1] ?? 1);
-export const rowSpan = (row: Row) => row.cells.reduce((n, c) => n + spanOf(c), 0);
-
-export function writeTable(t: Table, indent = ""): string {
-  const width = Math.max(1, ...t.rows.map(rowSpan));
-  // Rows short of the full width get empty cells; spanning cells count for what they span.
-  const cells = t.rows.map((r) => [...r.cells, ...Array(Math.max(0, width - rowSpan(r))).fill("")]);
-  // Pad columns so the source lines up, as long as no cell is very long.
-  // Pad columns so the source lines up (rows with spanning cells aren't padded), as long as no cell is very long.
-  const plain = cells.filter((r) => r.length === width);
-  const pad = Array.from({ length: width }, (_, i) => Math.min(24, Math.max(0, ...plain.map((r) => r[i].length))));
-  const lines = [`${indent}${t.head}{${t.spec}}`];
-  t.rows.forEach((row, r) => {
-    for (const rule of row.rules) lines.push(`${indent}  ${rule}`);
-    const line = cells[r].map((c, i) => (i < cells[r].length - 1 && cells[r].length === width ? c.padEnd(pad[i]) : c)).join(" & ");
-    lines.push(`${indent}  ${line.trimEnd()} \\\\${row.gap ?? ""}`);
-  });
-  for (const rule of t.tail) lines.push(`${indent}  ${rule}`);
-  lines.push(`${indent}\\end{${t.env}}`);
-  return lines.join("\n");
-}
-
-/** The tabular around `pos`: where it starts and ends in the document. */
-function tableAt(doc: string, pos: number): { from: number; to: number } | null {
-  const re = new RegExp(`\\\\begin\\{(${ENVS})\\}`, "g");
-  let best: { from: number; to: number } | null = null;
-  for (let m = re.exec(doc); m; m = re.exec(doc)) {
-    if (m.index > pos) break;
-    const close = `\\end{${m[1]}}`;
-    // match nested environments of the same kind
-    let depth = 0;
-    const scan = new RegExp(`\\\\(begin|end)\\{${m[1].replace("*", "\\*")}\\}`, "g");
-    scan.lastIndex = m.index;
-    for (let s = scan.exec(doc); s; s = scan.exec(doc)) {
-      depth += s[1] === "begin" ? 1 : -1;
-      if (depth === 0) {
-        const to = s.index + close.length;
-        if (pos <= to) best = { from: m.index, to };
-        break;
-      }
-    }
-  }
-  return best;
-}
+import { ALIGN, changeAlign, parseTable, removeSpecColumn, rowSpan, specColumns, tableAt, tableProblem, writeTable, type Table } from "./table-source";
 
 // ---------- the grid ----------
-const ALIGN = ["l", "c", "r"];
-
-function changeAlign(spec: string, col: number, to: string): string {
-  // Only plain l/c/r columns change; anything fancier is left as written.
-  let seen = -1;
-  let out = "";
-  for (let i = 0; i < spec.length; i++) {
-    const ch = spec[i];
-    if ("@!><".includes(ch)) {
-      const g = group(spec, i + 1);
-      if (g) { out += spec.slice(i, g[1]); i = g[1] - 1; continue; }
-    }
-    if (/[a-zA-Z]/.test(ch)) seen++;
-    out += seen === col && ALIGN.includes(ch) && /[a-zA-Z]/.test(ch) ? to : ch;
-    if (/[pmbwW]/.test(ch)) {
-      const g = group(spec, i + 1);
-      if (g) { out += spec.slice(i + 1, g[1]); i = g[1] - 1; }
-    }
-  }
-  return out;
-}
-
 function openGrid(editor: EditorView, from: number, table: Table) {
   const indent = /^[ \t]*/.exec(editor.state.doc.lineAt(from).text)?.[0] ?? "";
   const box = document.createElement("div");
@@ -251,7 +59,8 @@ function openGrid(editor: EditorView, from: number, table: Table) {
       row.cells.forEach((value, c) => {
         const input = document.createElement("input");
         input.className = "table-cell" + (row.rules.length ? " ruled" : "");
-        input.value = value;
+        // An input drops line breaks, which would join two words.
+        input.value = value.replace(/\s*\n\s*/g, " ");
         input.spellcheck = false;
         input.dataset.r = String(r);
         input.dataset.c = String(c);
@@ -314,11 +123,14 @@ function openGrid(editor: EditorView, from: number, table: Table) {
   };
   const removeColumn = () => {
     if (width() <= 1) return;
+    // In a row with \multicolumn the cells do not stand under their columns.
+    const spec = table.rows.some((row) => row.cells.length !== rowSpan(row)) ? null : removeSpecColumn(table.spec, focus.c);
+    if (spec === null) {
+      setStatus("This column can't be removed here (merged cells or a *{n}{…} column type); edit it in the source", "err");
+      return;
+    }
     for (const row of table.rows) row.cells.splice(focus.c, 1);
-    const cols = specColumns(table.spec);
-    cols.splice(focus.c, 1);
-    // A spec we can rebuild exactly only when it was plain; otherwise drop the last plain letter.
-    table.spec = /^[lcr|]*$/.test(table.spec) ? cols.join("") : table.spec.replace(/[lcr](?=[^lcr]*$)/, "");
+    table.spec = spec;
     focus.c = Math.min(focus.c, width() - 1);
     draw();
     cell(focus.r, focus.c)?.focus();
@@ -380,9 +192,10 @@ export function editTable() {
     range = tableAt(doc2, doc2.indexOf("\\begin{tabular}", insertAt) + 1);
     if (!range) return;
   }
-  const table = parseTable(editor.state.sliceDoc(range.from, range.to));
+  const source = editor.state.sliceDoc(range.from, range.to);
+  const table = parseTable(source);
   if (!table) {
-    setStatus("Couldn't read this table");
+    setStatus(tableProblem(source) ?? "Couldn't read this table");
     return;
   }
   openGrid(editor, range.from, table);

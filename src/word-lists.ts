@@ -1,6 +1,6 @@
 import { Fragment, type Attrs, type Node, type NodeType } from "prosemirror-model";
 import { TextSelection, type EditorState, type Transaction } from "prosemirror-state";
-import { decodeInline, encodeInline, wordSchema } from "./word-syntax.ts";
+import { decodeInline, encodeInline, inPaper, wordSchema } from "./word-syntax.ts";
 
 /** itemize and enumerate nest at most four levels in standard LaTeX; the editor stays well inside that. */
 export const MAX_DEPTH=3;
@@ -8,10 +8,26 @@ const INDENT="    ";
 /** Imported lists: an item that starts with "[" without a label must not become one. */
 const ENV={bullet_list:"itemize",ordered_list:"enumerate"} as const;
 type ListName=keyof typeof ENV;
-let imported=false;
+let imported=false, slides=false;
 export const setImportedLists=(on:boolean)=>{imported=on;};
+/** WORD-SLIDES-001: a presentation, where beamer reads "<…>" at the start of an item (and "[…]" after a spec) as its own syntax. */
+export const setSlides=(on:boolean)=>{slides=on;};
+export const isSlides=()=>slides;
+/** WORD-SLIDES-001: the label <2-> of an item on a slide in words (word-overlay.ts, shared with the schema). */
+export { overlayLabel } from "./word-overlay.ts";
+/** Whether an item starts with something beamer would read as a part of \item: it is written behind "{}". */
+const guarded=(text:string,label:string)=>(!label&&text.startsWith("[")&&imported)||(slides&&(text.startsWith("<")||(text.startsWith("[")&&label.startsWith("<"))));
 export const isList=(node:Node|null|undefined)=>!!node&&(node.type===wordSchema.nodes.bullet_list||node.type===wordSchema.nodes.ordered_list);
 
+/** WORD-SPEED-001: the text of an item that did not change is not written again for every letter typed in the list. */
+const written=new WeakMap<Node,{paper:boolean;text:string}>();
+function itemText(paragraph:Node):string {
+  const known=written.get(paragraph), paper=inPaper();
+  if(known?.paper===paper)return known.text;
+  const text=encodeInline(wordSchema.node("doc",null,[paragraph]));
+  written.set(paragraph,{paper,text});
+  return text;
+}
 /** Canonical source of a list: four spaces per level, one \item per line, nested environments at item indentation. */
 export function encodeList(list:Node,depth=0):string {
   if(depth>=MAX_DEPTH) throw Error(`Seznam může mít nejvýš ${MAX_DEPTH} úrovně.`);
@@ -20,9 +36,9 @@ export function encodeList(list:Node,depth=0):string {
   const pad=INDENT.repeat(depth), inner=pad+INDENT;
   const lines=[`${pad}\\begin{${env}}${list.attrs.open}`];
   list.forEach(item=>{
-    const text=encodeInline(wordSchema.node("doc",null,[item.firstChild!]));
+    const text=itemText(item.firstChild!);
     const label=(item.attrs.label as string|null)??"";
-    lines.push(text?`${inner}\\item${label} ${!label&&text.startsWith("[")&&imported?"{}":""}${text}`:`${inner}\\item${label}`);
+    lines.push(text?`${inner}\\item${label} ${guarded(text,label)?"{}":""}${text}`:`${inner}\\item${label}`);
     for(let i=1;i<item.childCount;i++)lines.push(encodeList(item.child(i),depth+1));
   });
   lines.push(`${pad}\\end{${env}}`);
@@ -75,15 +91,17 @@ export function decodeList(source:string):Node|null {
  */
 export type Unit = { block:Node; depth:number; types:ListName[]; group:number; opens?:(Attrs|null)[]; label?:string|null };
 
-export function flatten(doc:Node):Unit[] {
+export function flatten(doc:Node|Fragment):Unit[] {
   const units:Unit[]=[];
   doc.forEach((child,_offset,index)=>{
     if(!isList(child)){units.push({block:child,depth:-1,types:[],group:index});return;}
     const walk=(list:Node,depth:number,types:ListName[],opens:(Attrs|null)[])=>{
       list.forEach(item=>{
         const own=[...types,list.type.name as ListName], kept=[...opens,list.attrs];
-        units.push({block:item.firstChild!,depth,types:own,group:index,opens:kept,label:item.attrs.label});
-        for(let i=1;i<item.childCount;i++)walk(item.child(i),depth+1,own,kept);
+        // In a copied part of a list the first item may begin with its nested list.
+        const text=isList(item.firstChild)?0:1;
+        if(text)units.push({block:item.firstChild!,depth,types:own,group:index,opens:kept,label:item.attrs.label});
+        for(let i=text;i<item.childCount;i++)walk(item.child(i),depth+1,own,kept);
       });
     };
     walk(child,0,[],[]);
@@ -156,7 +174,8 @@ export function listTransaction(state:EditorState,edit:ListEdit):Transaction|str
   const head=locate(state,state.selection.head);
   const result=edit(units,a.unit,b.unit,head);
   if(typeof result==="string")return result;
-  if(result.units.filter(u=>u.label&&u.depth>=0).length<labels)return "Položka má popisek. Upravte ji v LaTeX režimu.";
+  if(result.units.filter(u=>u.label&&u.depth>=0).length<labels)
+    return units.some(u=>u.label?.startsWith("<"))?"Položka se na snímku ukazuje postupně. Upravte ji v LaTeX režimu.":"Položka má popisek. Upravte ji v LaTeX režimu.";
   const nodes=rebuild(result.units);
   for(const node of nodes)if(isList(node))encodeList(node);
   const tr=state.tr.replaceWith(0,state.doc.content.size,Fragment.fromArray(nodes));
@@ -248,7 +267,10 @@ export function splitItem(state:EditorState):ListEdit {
     if(!unit.block.content.size)return outdent(units,from,from,cursor);
     const {from:a,to:b}=state.selection;
     const start=locateStart(state,a);
-    const left=unit.block.content.cut(0,a-start), right=unit.block.content.cut(b-start);
+    let left=unit.block.content.cut(0,a-start), right=unit.block.content.cut(b-start);
+    // A line break next to the caret is replaced by the new item; no item may start with one.
+    if(left.lastChild?.type===wordSchema.nodes.hard_break)left=left.cut(0,left.size-1);
+    if(right.firstChild?.type===wordSchema.nodes.hard_break)right=right.cut(1);
     unit.block=wordSchema.nodes.paragraph.create(null,left);
     units.splice(from+1,0,{block:wordSchema.nodes.paragraph.create(null,right),depth:unit.depth,types:[...unit.types],group:unit.group,opens:[...(unit.opens??[])],label:null});
     return {units,cursor:{unit:from+1,offset:0}};

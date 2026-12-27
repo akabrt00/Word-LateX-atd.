@@ -1,0 +1,102 @@
+<!doctype html><meta charset="utf-8">
+<script type="module">
+// WORD-CHECK-001 step 2: "Kontrola před odevzdáním" in the whole application over an in-memory disk (only the Tauri
+// commands are replaced; no desktop window). It reads the open editor as it is, follows \input from the main file,
+// goes to a finding in LaTeX mode, and in Word mode never moves the hidden source editor's caret by itself.
+const source = new DOMParser().parseFromString(await fetch("/index.html").then(r => r.text()), "text/html");
+source.querySelectorAll("script").forEach(script => script.remove());
+document.body.replaceChildren(...source.body.children);
+const result = document.createElement("pre"); result.id = "workspace-test-result"; result.hidden = true; document.body.append(result);
+let checks = 0, step = "start";
+const failures = [];
+try {
+  localStorage.clear();
+  let disk = {};
+  const reads = [], writes = [];
+  const find = rel => Object.keys(disk).find(file => file.toLowerCase() === rel.replaceAll("\\", "/").toLowerCase());
+  const need = rel => { const file = find(rel); if (file === undefined) throw "The system cannot find the file specified."; return file; };
+  const commands = {
+    list_files: () => Object.keys(disk).filter(f => !f.startsWith(".")), list_dirs: () => [], file_sizes: () => ({}),
+    read_file: ({ rel }) => { reads.push(rel); return disk[need(rel)]; },
+    read_document: ({ rel }) => { const file = need(rel); return { content: disk[file], revision: "r:" + disk[file] }; },
+    save_document: ({ rel, content }) => { writes.push(rel); disk[need(rel)] = content; return "r:" + content; },
+    write_file: ({ rel, content }) => { writes.push(rel); disk[find(rel) ?? rel] = content; },
+    recovery_save: () => {}, recovery_load: () => null, recovery_clear: () => {}, recovery_list: () => [],
+    history_list: () => [], history_checkpoint: () => {},
+    initial_project: () => null, git_status: () => [], "plugin:dialog|message": () => "Yes",
+  };
+  window.__TAURI_INTERNALS__ = { invoke: async (command, args) => { if (!commands[command]) throw `Not in this test: ${command}`; return commands[command](args); }, transformCallback: () => 0 };
+  const settle = () => new Promise(done => setTimeout(done, 60));
+  const until = async (test, message) => { for (let i = 0; i < 80 && !test(); i++) await settle(); check(test(), message); };
+  const check = (condition, message) => { checks++; if (!condition) failures.push(`${step}: ${message}`); };
+
+  await import("/src/main.ts");
+  const core = await import("/src/core.ts");
+  const project = await import("/src/project.ts");
+  const recovery = await import("/src/recovery.ts");
+  const { view } = await import("/src/editor.ts");
+  const { openThesisCheck } = await import("/src/thesis-check-ui.ts");
+
+  step = "open";
+  disk = {
+    "main.tex": "\\documentclass{article}\n\\begin{document}\n\\input{kapitoly/Uvod}\nKonec.\n% TODO: doplnit závěr\n\\bibliography{zdroje}\n\\end{document}\n",
+    "kapitoly/uvod.tex": "\uFEFFÚvod práce.\r\nViz obrázek~\\ref{fig:chybi} a \\cite{novak}.\r\n",
+    "zdroje.bib": "@book{novak, title={Kniha}}\n@book{navic, title={Jiná}}\n",
+    "dokumentace/stary.tex": "\\ref{nikde}\n",
+    ".tulwriter/project.json": "{\"main\":\"main.tex\",\"template\":\"blank\"}",
+  };
+  const before = JSON.stringify(disk);
+  await project.openProject("C:/P1");
+  await settle();
+  check(core.current === "main.tex", "The main file is open");
+
+  step = "check";
+  reads.length = 0;
+  await openThesisCheck();
+  const panel = document.getElementById("thesis-check");
+  check(panel && !panel.hidden, "The panel opens");
+  const item = code => panel.querySelector(`.tc-item[data-code="${code}"]`);
+  check(item("odkaz-bez-cile")?.querySelector(".tc-where").textContent === "kapitoly/uvod.tex, řádek 2", "A broken reference in the included part, with its line");
+  check(!!item("poznamka-todo") && !!item("nepouzity-zdroj") && !!item("pdf-chybi"), "The note, the unused source and the missing PDF are found");
+  check(![...panel.querySelectorAll(".tc-where")].some(w => w.textContent.includes("dokumentace")), "A file the main file does not reach is not checked");
+  check(!reads.includes("dokumentace/stary.tex"), "and not even read");
+  check(reads.includes(".tulwriter/project.json"), "The template is read from the project settings");
+
+  step = "go in LaTeX mode";
+  item("odkaz-bez-cile").click();
+  await until(() => core.current === "kapitoly/uvod.tex" && view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to) === "fig:chybi", "The part opens with the broken label selected (BOM and CRLF counted)");
+  item("poznamka-todo").click();
+  await until(() => core.current === "main.tex" && view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to).startsWith("% TODO"), "The note in the main file is selected");
+  check(JSON.stringify(disk) === before && writes.length === 0, "Checking and going to places wrote nothing: " + writes.join());
+
+  step = "unsaved text";
+  const at = view.state.doc.toString().indexOf("Konec.");
+  view.dispatch({ changes: { from: at, insert: "Viz~\\ref{nova}. " }, userEvent: "input" });
+  panel.querySelector(".tc-again").click();
+  await until(() => [...panel.querySelectorAll('.tc-item[data-code="odkaz-bez-cile"]')].some(i => i.textContent.includes("nova")), "The open editor's unsaved text is checked");
+  check(JSON.stringify(disk) === before && writes.length === 0, "Checking did not save the editor");
+
+  step = "Word mode guard";
+  // Word mode with a page that is not drawn (no analysis in this test): the hidden source keeps its caret.
+  document.documentElement.dataset.labMode = "word";
+  document.dispatchEvent(new CustomEvent("lab-mode", { detail: "word" }));
+  view.dispatch({ selection: { anchor: 0 } });
+  item("poznamka-todo").click();
+  const outcome = panel.querySelector(".tc-outcome");
+  await until(() => !outcome.hidden && /nezobrazuje|načítá/.test(outcome.textContent), "Word mode says why the place is not shown: " + outcome.textContent);
+  check(view.state.selection.main.head === 0, "Word mode did not move the hidden editor's caret");
+  check(!panel.querySelector(".tc-item[data-code='odkaz-bez-cile'] .tc-where").textContent.includes("řádek"), "Word mode shows no line numbers");
+  document.documentElement.dataset.labMode = "latex";
+  document.dispatchEvent(new CustomEvent("lab-mode", { detail: "latex" }));
+  check(panel.querySelector(".tc-item[data-code='odkaz-bez-cile'] .tc-where").textContent.includes("řádek"), "Back in LaTeX mode the lines are shown again");
+
+  step = "close";
+  panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  check(panel.hidden, "Esc closes the panel");
+  check(writes.length === 0, "Nothing was written: " + writes.join());
+  // Leave the unsaved edit out of the way of any later test.
+  core.assignDirty(false);
+  recovery.dismissDraftOffer?.();
+  result.textContent = JSON.stringify(failures.length ? { ok: false, error: failures.join("\n") } : { ok: true, checks });
+} catch (error) { result.textContent = JSON.stringify({ ok: false, error: `${step}: ${error?.stack || error}\n${failures.join("\n")}` }); }
+</script>

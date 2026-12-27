@@ -27,6 +27,7 @@ import { refreshIndex, refreshIndexSoon, VALUES_TEX } from "./texindex";
 import { forgetRecentPath, renderRecent, showWelcome, touchRecentPath } from "./welcome";
 import { revealStart } from "./start-screen";
 import { addDraftSource, clearDraft, dismissDraftOffer, offerDraft } from "./recovery";
+import { commitPendingFields } from "./word-pending";
 
 let documentSession: DocumentSession | null = null;
 
@@ -38,6 +39,7 @@ export async function openFolder() {
 export async function openProject(path: string, { requireMain = false } = {}) {
   const errEl = $("welcome-error");
   errEl.hidden = true;
+  commitPendingFields();
   if (dirty) await save();
 
   let files: string[];
@@ -106,6 +108,7 @@ async function findPaper(path: string, files: string[]): Promise<string> {
 
 export async function closeProject() {
   if (!root) return;
+  commitPendingFields();
   if (dirty) await save();
   saveSession();
   await closeSide();
@@ -212,6 +215,7 @@ export async function showFilePreview(rel: string) {
 /** `keepMain`: the file is a part of the paper that is open (WORD-FILES-001). */
 export async function openFile(rel: string, keepMain = false) {
   if (!root) return;
+  commitPendingFields();
   if (dirty) await save();
   if (rel === sideFile) await closeSide(); // one editor per file: it moves to the main pane
   stashEditor(); // the file being left keeps its undo history, cursor and scroll
@@ -253,6 +257,7 @@ export async function openFile(rel: string, keepMain = false) {
   setCurrent(rel);
   documentSession = openedSession;
   const back = takeStashed(rel, text);
+  const project = root, revision = openedSession.revision;
   if (back) {
     view.setState(back.state);
     // Theme, Vim keys or line numbers may have changed while this tab was in the background.
@@ -260,14 +265,16 @@ export async function openFile(rel: string, keepMain = false) {
     requestAnimationFrame(() => { view.scrollDOM.scrollTop = back.scroll; });
   } else {
     view.setState(createEditorState(text, rel));
-    // RECOVERY-001: text typed here before a crash or a forced quit is offered back.
-    const project = root, revision = openedSession.revision;
-    void offerDraft(project, rel, text, revision, (content) => {
-      if (root !== project || current !== rel || $("editor").hidden) return false;
+  }
+  // RECOVERY-001: text typed here before a crash or a forced quit is offered back, on every return to the file.
+  void offerDraft(project, rel, text, revision, {
+    apply: (content, file) => {
+      if (root !== project || current !== file || $("editor").hidden) return false;
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } });
       return true;
-    });
-  }
+    },
+    open: async (file) => { if (root === project) await openFile(file); },
+  });
   assignDirty(false);
   noteOpened(rel);
   if (!back) restoreCursor(rel); // a tab reopened from a saved session returns to its place
@@ -292,6 +299,8 @@ export async function revealLine(rel: string, line: number, col = 0) {
 
 export async function save() {
   if (!root || !current) return;
+  // A cell or caption of the Word page still being typed is a part of what is saved.
+  commitPendingFields();
   // A preview or a data table has nothing to write, and must never overwrite the file.
   if (VIEWABLE.test(current) || DATA_FILE.test(current)) return;
   if (!dirty) return;
@@ -325,6 +334,11 @@ export async function save() {
     if (dirty) throw new Error("Během ukládání přibyly další úpravy. Uložte soubor znovu.");
   }
   refreshIndexSoon(); // new labels, citations or figure cells
+}
+
+/** The open file was renamed or moved on disk: the next save goes to its new place. */
+export function retargetMain(moved: (rel: string) => string) {
+  if (documentSession) documentSession.rel = moved(documentSession.rel);
 }
 
 // RECOVERY-001: the main editor's unsaved text, wherever it is shown (LaTeX or Word mode).

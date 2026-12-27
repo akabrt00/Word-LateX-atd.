@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import * as objects from '../src/word-objects.ts';
 import {encodeObject,decodeObject,newTable} from '../src/word-objects.ts';
 import {alignAt,alignHere,boldAt,cellAlignAt,insertColumn,insertRow,mergeRight,removeColumn,removeRow,setAlign,spanAt,splitCell,toggleBold,toggleHeader} from '../src/word-table.ts';
 
@@ -146,4 +148,41 @@ test('review: tables stay readable after every change of merged cells',()=>{
       const l=encodeObject(t);assert.equal(encodeObject(decodeObject(l)),l,l);
     }
   }
+});
+
+test('one cell that cannot be written gives back only its own text, everything else typed stays (AUDIT-001)',()=>{
+  const before=newTable(3,3,true), typed={...before,rows:[['','Napětí','Proud'],['A','12,5','13,1'],['B','14','15']]};
+  assert.throws(()=>encodeObject(typed));
+  const {table,fixed}=objects.repairTable(typed,before);
+  assert.deepEqual(table.rows,[['Sloupec 1','Napětí','Proud'],['A','12,5','13,1'],['B','14','15']]);
+  assert.deepEqual(fixed.map(f=>[f.row,f.column]),[[0,0]]);
+  assert.equal(decodeObject(encodeObject(table)).rows[1][1],'12,5');
+  assert.match(objects.repairNote(fixed),/záhlaví.*Sloupec 1/u);
+  // The header cell had a text of its own; without one it gets the name of a new column.
+  assert.equal(objects.repairTable(typed,{...before,rows:[['Vzorek','b','c'],...before.rows.slice(1)]}).table.rows[0][0],'Vzorek');
+  assert.equal(objects.repairTable(typed,{...before,rows:[['','b','c'],...before.rows.slice(1)]}).table.rows[0][0],'Sloupec 1');
+});
+test('a cell that is too long is given back alone; a good table is left as it is',()=>{
+  const before={...newTable(2,2,true),rows:[['a','b'],['staré','']]};
+  const {table,fixed}=objects.repairTable({...before,rows:[['a','b'],['x'.repeat(1200),'nové']]},before);
+  assert.deepEqual(table.rows,[['a','b'],['staré','nové']]);
+  assert.deepEqual(fixed.map(f=>[f.row,f.column]),[[1,0]]);
+  assert.match(objects.repairNote(fixed),/příliš dlouhý.*2, 1/u);
+  assert.equal(decodeObject(encodeObject(table)).rows[1][1],'nové');
+  assert.equal(objects.repairTable(before,before).table,before);
+  // An empty cell under a merged header cell is not a mistake; neither is an empty cell without a header.
+  const merged=mergeRight({...before,rows:[['a','b'],['1','2']]},0,0), three=insertColumn(before,2), joined=mergeRight(three,0,0);
+  assert.equal(objects.repairTable(joined,joined).fixed.length,0);
+  assert.equal(merged.header,false);
+  assert.equal(objects.repairTable({...before,header:false,rows:[['',''],['','']]},before).fixed.length,0);
+  // The caption typed so far goes along when it can be written.
+  assert.equal(objects.repairTable({...before,caption:''},before).table.caption,before.caption);
+  assert.equal(objects.repairTable({...before,caption:'Nový'},before).table.caption,'Nový');
+});
+test('Tab in the last cell of a full table changes no cell: the check comes before the typed cells are repaired',()=>{
+  const text=readFileSync(new URL('../src/word-insert.ts',import.meta.url),'utf8'), tab=text.indexOf('Tab in the last cell adds a row');
+  const full=text.indexOf('cells.length >= MAX_ROWS',tab), read=text.indexOf('const t = read();',tab);
+  assert.ok(tab>0&&full>tab&&full<read,'the full table is checked first');
+  // A repaired cell is only reported when the page is drawn again, never by a quiet write.
+  assert.match(text,/host\.note\(repairNote\(back\), done && !quiet\)/u);
 });

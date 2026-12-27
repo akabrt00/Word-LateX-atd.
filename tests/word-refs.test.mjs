@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {encodeObject,decodeObject,newTable} from '../src/word-objects.ts';
 import {decodeInline,encodeInline,wordSchema} from '../src/word-syntax.ts';
 import {refAt,refSource,refText,splitLabel} from '../src/word-labels.ts';
-import {scanTargets,newLabel,withLabel} from '../src/word-targets.ts';
+import {freeLabel,labelPlace,scanTargets,newLabel,withLabel} from '../src/word-targets.ts';
 import {structuralRuns,encodeGroup} from '../src/word-structure.ts';
 
 // WORD-REF-001: exact LaTeX of labels and references; '@' stands for a backslash.
@@ -85,4 +85,25 @@ test('a labelled heading stays in its paragraph group and keeps the label',()=>{
   assert.equal(encodeGroup(runs[0].model),source);
   assert.equal(runs[0].model.firstChild.attrs.label,'kap:uvod');
   assert.equal(runs[0].model.lastChild.attrs.label,null);
+});
+
+test('a second heading of the same text in another file gets another label (AUDIT-001)',()=>{
+  const a='\\section{Úvod}\n', b='\\section{Úvod}\\label{kap:uvod}\n';
+  const target=scanTargets(a)[0];
+  // The labels of the other files read at the last compile do not have the new one yet.
+  assert.equal(freeLabel(target,[a,b],[]),'kap:uvod-2');
+  assert.equal(freeLabel(target,[a],['kap:uvod']),'kap:uvod-2');
+  assert.equal(freeLabel(target,[a],undefined),'kap:uvod');
+  const eq='\\begin{equation}a = b\\end{equation}';
+  assert.equal(freeLabel(scanTargets(eq)[0],[eq,'\\begin{equation}c\\label{rov:1}\\end{equation}'],[]),'rov:2');
+});
+
+test('a label under its heading leads to the heading, any other one to its own place',()=>{
+  const s=L('@chapter{Úvod}\n@label{kap:uvod}\n\nText.\n\n% @label{kap:stara}\n@section[Kr.]{Výsledky @textbf{měření}} % pozn.\n  @label{kap:vysledky}\n\nVěta @label{misto} dál.\n@begin{align} a@label{r:1} @end{align}\n');
+  assert.equal(labelPlace(s,'kap:uvod'),0);
+  assert.equal(labelPlace(s,'kap:vysledky'),s.indexOf(L('@section')));
+  assert.equal(labelPlace(s,'misto'),s.indexOf(L('@label{misto}')));
+  assert.equal(labelPlace(s,'r:1'),s.indexOf(L('@label{r:1}')));
+  assert.equal(labelPlace(s,'kap:stara'),null);
+  assert.equal(labelPlace(s,'neni'),null);
 });

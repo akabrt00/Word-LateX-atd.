@@ -13,10 +13,10 @@
 :root[data-lab-mode=word] .lab-object[data-word=comment] { display: none; }
 :root[data-lab-mode=word] .lab-word-chip {
   display: inline-flex; align-items: center; gap: 4px; margin: 2px 0;
-  padding: 1px 8px; border: 1px solid #d6d4e2; border-radius: 4px;
-  background: #eeedf3; color: #5b5873; font: 12px "Segoe UI", system-ui, sans-serif; cursor: pointer;
+  padding: 1px 8px; border: 1px solid var(--lock-line, #d6d4e2); border-radius: 4px;
+  background: var(--lock-bg, #eeedf3); color: var(--lock-label, #5b5873); font: 12px "Segoe UI", system-ui, sans-serif; cursor: pointer;
 }
-:root[data-lab-mode=word] .lab-word-chip:hover { border-color: var(--ws-accent, #4b3a9c); color: var(--ws-accent, #4b3a9c); }
+:root[data-lab-mode=word] .lab-word-chip:hover { border-color: var(--lock-accent, var(--ws-accent, #4b3a9c)); color: var(--lock-accent, var(--ws-accent, #4b3a9c)); }
 :root[data-lab-mode=word] .lab-word-pagebreak {
   display: flex; align-items: center; gap: 10px; width: 100%; margin: 14px 0; padding: 0;
   border: 0; background: none; color: #8a8a96; font: 11px "Segoe UI", system-ui, sans-serif; cursor: pointer;

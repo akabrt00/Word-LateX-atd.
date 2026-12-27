@@ -5,7 +5,7 @@ import { $, changeListeners, current, mainFile, NOTEBOOK_SOURCE, root, setStatus
 import { explain, parseLog, Problem } from "./diagnostics";
 import { view } from "./editor";
 import { renderPdf, setPdfBuildBusy } from "./preview";
-import { installLatex } from "./welcome";
+import { installTectonic } from "./welcome";
 import { problemSummary, setProblems } from "./problems";
 import { listFiles, save } from "./project";
 import { settings } from "./settings";
@@ -14,6 +14,8 @@ import { refreshIndexSoon } from "./texindex";
 import { refreshFiles } from "./sidebar";
 import { CompileResult, NotebookInfo, RunResult } from "./types";
 import { documentProgress } from "./document-progress";
+import { abandonedStatus, compileError, STOPPED } from "./compile-flow";
+import { readableError } from "./ux-texts";
 import "./compile-stop.css";
 
 // ---------- notebooks ----------
@@ -105,11 +107,16 @@ async function problemsFrom(log: string, project: string, main: string): Promise
 let typingTimer: number | null = null;
 
 // COMPILE-001: a compile that takes a while can be stopped (TeX, the bibliography tool and makeindex end at once).
-const STOPPED = "Překlad byl zastaven.";
 let stopTimer: number | null = null;
+let stopRepeat: number | null = null;
+let stopRequested = false;
+/** Stop was pressed during this compile, maybe before TeX started: then it must not start at all. */
+export const stopWasRequested = () => stopRequested;
 export function showStop(on: boolean) {
   if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
+  if (stopRepeat) { clearInterval(stopRepeat); stopRepeat = null; }
   document.getElementById("compile-stop")?.remove();
+  stopRequested = false;
   if (!on) return;
   // Short compiles finish before the button would only flicker.
   stopTimer = window.setTimeout(() => {
@@ -124,7 +131,10 @@ export function showStop(on: boolean) {
     button.onclick = () => {
       button.disabled = true;
       button.lastChild!.textContent = "Zastavuji…";
+      stopRequested = true;
       void invoke("compile_cancel");
+      // A click while the request is still on its way to the backend would end nothing; until the compile ends, say it again.
+      stopRepeat = window.setInterval(() => void invoke("compile_cancel"), 1000);
     };
     document.body.appendChild(button);
   }, 1200);
@@ -144,29 +154,46 @@ export function compileSoon() {
   }, 1500);
 }
 
-/** `quiet`: a compile nobody asked for (while typing) doesn't open the log on failure. */
-export async function compile({ quiet = false } = {}) {
-  if (!root || compiling) return;
-  const project = root, main = mainFile;
+/** One TeX run at a time: a compile and a comparison of versions share the build folder and the Stop button. */
+export function beginTex(): boolean {
+  if (!root || compiling) return false;
   compiling = true;
   showStop(true);
   setPdfBuildBusy(true);
   for (const button of document.querySelectorAll<HTMLButtonElement>("#btn-compile, [data-create-pdf]")) button.disabled = true;
   $("pdf-pane").classList.add("busy"); // the preview shows that it is about to be replaced
   $("pdf-pane").setAttribute("aria-busy", "true");
+  return true;
+}
+
+export function endTex() {
+  $("pdf-pane").classList.remove("busy");
+  $("pdf-pane").setAttribute("aria-busy", "false");
+  compiling = false;
+  showStop(false);
+  setPdfBuildBusy(false);
+  for (const button of document.querySelectorAll<HTMLButtonElement>("#btn-compile, [data-create-pdf]")) button.disabled = false;
+}
+
+/** `quiet`: a compile nobody asked for (while typing) doesn't open the log on failure. */
+export async function compile({ quiet = false } = {}) {
+  if (!beginTex()) return;
+  const project = root!, main = mainFile;
+  let offerInstall = false;
   try {
     setStatus("Ukládám změny před kompilací…", "busy");
     await save();
     if (root !== project || mainFile !== main) return;
     await saveSide(); // the side pane may hold part of the paper
     if (root !== project || mainFile !== main) return;
+    if (stopRequested) { setStatus(`${STOPPED} Náhled zůstal z minulého překladu.`, ""); return; }
 
     // auto-run stale notebooks before compiling
     // Notebook execution is an explicit user action in TUL Writer.
 
     setStatus("Kompiluji dokument…", "busy");
     const sourceRevision = documentProgress.revision;
-    const res = await invoke<CompileResult>("compile", { root: project, main });
+    const res = await invoke<CompileResult>("compile", { root: project, main, quiet });
     if (root !== project || mainFile !== main) return;
     // The parsed problems lead; the raw log stays one tab away.
     const problems = await problemsFrom(res.log, project, main);
@@ -183,25 +210,25 @@ export async function compile({ quiet = false } = {}) {
     }
   } catch (e) {
     if (root !== project || mainFile !== main) return;
-    if (String(e).includes(STOPPED)) { setStatus(`${STOPPED} Náhled zůstal z minulého překladu.`, ""); return; }
-    showLog("Kompilace — podrobnosti", String(e));
-    setStatus(`Kompilace se nezdařila: ${String(e)}`, "err");
-    // No TeX at all: offer to install it rather than leave the user with an error.
-    if (String(e).includes("No TeX engine")) {
-      const yes = await ask("Ke kompilaci dokumentu potřebujete překladač LaTeXu. Na tomto počítači nebyl nalezen.\n\nChcete nainstalovat Tectonic? Při prvním použití stáhne potřebné balíčky.", {
-        title: "Chybí překladač LaTeXu",
-        okLabel: "Nainstalovat",
-      });
-      if (yes) await installLatex();
-    }
+    const error = compileError(e);
+    if (error.stopped) { setStatus(`${STOPPED} Náhled zůstal z minulého překladu.`, ""); return; }
+    showLog("Kompilace — podrobnosti", error.text);
+    setStatus(error.noTex ? error.text : `Kompilace se nezdařila: ${readableError(error.text)}`, "err");
+    offerInstall = error.noTex && !quiet;
   } finally {
     refreshIndexSoon(); // notebooks may have produced new figures or values
-    $("pdf-pane").classList.remove("busy");
-    $("pdf-pane").setAttribute("aria-busy", "false");
-    compiling = false;
-    showStop(false);
-    setPdfBuildBusy(false);
-    for (const button of document.querySelectorAll<HTMLButtonElement>("#btn-compile, [data-create-pdf]")) button.disabled = false;
+    const dropped = abandonedStatus($("status-text").textContent ?? "", main, root === project, mainFile === main);
+    if (dropped) setStatus(dropped, "");
+    endTex();
+  }
+  // No TeX at all: offer to install it rather than leave the user with an error. Asked after the compile has ended,
+  // so the window does not say "Překládám dokument…" during the download.
+  if (offerInstall && root === project) {
+    const yes = await ask("Ke kompilaci dokumentu potřebujete překladač LaTeXu. Na tomto počítači nebyl nalezen.\n\nChcete nainstalovat Tectonic? Při prvním použití stáhne potřebné balíčky.", {
+      title: "Chybí překladač LaTeXu",
+      okLabel: "Nainstalovat",
+    });
+    if (yes && await installTectonic() && root === project) await compile();
   }
 }
 
@@ -237,7 +264,7 @@ export async function saveFile() {
     setStatus(SAVED_MESSAGE, "ok");
     compileAfter = settings.compileOnSave;
   } catch (error) {
-    if (sameContext()) setStatus(`Uložení nebylo dokončeno: ${String(error)}`, "err");
+    if (sameContext()) setStatus(`Uložení nebylo dokončeno: ${readableError(String(error))}`, "err");
   } finally {
     saving = false;
     updateSaveButton();

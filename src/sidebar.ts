@@ -15,9 +15,12 @@ import { renderHistory } from "./history";
 import { renderNotes } from "./notes";
 import { renderOutline } from "./outline";
 import { renderReview } from "./review";
-import { listDirs, listFiles, openFile, revealLine, save } from "./project";
+import { listDirs, listFiles, openFile, retargetMain, revealLine, save } from "./project";
 import { saveSettings, settings } from "./settings";
-import { openToSide, sideGone, sideMoved } from "./split";
+import { openToSide, saveSide, sideGone, sideMoved } from "./split";
+import { createDocument } from "./document-files";
+import { cleanRel, takenAs } from "./paths";
+import { moveDrafts } from "./recovery";
 import { saveSessionSoon } from "./session";
 import { refreshBranch } from "./statusbar";
 import { documentProgress } from "./document-progress";
@@ -40,15 +43,22 @@ export async function newFile(dir = "", suggestion = "") {
     placeholder: suggestion.endsWith(".ipynb") ? "Název nového notebooku" : "Název nového souboru",
     hint: "Cesta v projektu. .tex pro LaTeX, .py pro Python, .ipynb pro notebook.",
     value: prefill || undefined,
-    validate: (rel) => {
+    validate: (typed) => {
+      const rel = cleanRel(typed), there = takenAs(taken, rel);
       if (!insideProject(rel)) return "Soubor musí být uvnitř projektu.";
       if (!CREATABLE.test(rel)) return "Použijte jednu z přípon: .tex, .py, .ipynb, .bib, .sty, .cls, .txt, .md, .csv";
-      if (taken.has(rel)) return `${rel} již existuje.`;
+      if (there) return `${there} již existuje.`;
       return null;
     },
-    submit: async (rel) => {
+    submit: async (typed) => {
+      const rel = cleanRel(typed);
       const content = rel.endsWith(".ipynb") ? JSON.stringify(emptyIpynb(), null, 1) + "\n" : "";
-      await invoke("write_file", { root, rel, content });
+      try {
+        await createDocument(root!, rel, content);
+      } catch (e) {
+        setStatus(`Nepodařilo se vytvořit ${rel}: ${e}`, "err");
+        return;
+      }
       documentProgress.invalidate();
       collapsedDirs.delete(parentOf(rel));
       await openFile(rel);
@@ -80,12 +90,14 @@ export async function newFolder(dir = "") {
     placeholder: "Název nové složky",
     hint: "Cesta v projektu, například kapitoly nebo obrazky/zdroje",
     value: dir ? `${dir}/` : undefined,
-    validate: (rel) => {
+    validate: (typed) => {
+      const rel = cleanRel(typed), there = takenAs(taken, rel);
       if (!insideProject(rel)) return "Složka musí být uvnitř projektu.";
-      if (taken.has(rel)) return `${rel} již existuje.`;
+      if (there) return `${there} již existuje.`;
       return null;
     },
-    submit: async (rel) => {
+    submit: async (typed) => {
+      const rel = cleanRel(typed);
       try {
         await invoke("create_dir", { root, rel });
       } catch (e) {
@@ -103,16 +115,19 @@ export async function renameEntry(from: string, isDir: boolean) {
     placeholder: isDir ? "Přejmenovat nebo přesunout složku" : "Přejmenovat nebo přesunout soubor",
     hint: "Upravte cestu. Změnou složky položku přesunete.",
     value: from,
-    validate: (to) => {
+    validate: (typed) => {
+      const to = cleanRel(typed), there = takenAs(taken, to);
       if (to === from) return "Toto je současný název.";
       if (!insideProject(to)) return "Položka musí zůstat uvnitř projektu.";
       if (isDir && to.startsWith(`${from}/`)) return "Složku nelze přesunout do sebe samé.";
       if (!isDir && !listed(to)) return "Ponechte podporovanou příponu, jinak soubor zmizí ze seznamu.";
-      if (taken.has(to)) return `${to} již existuje.`;
+      if (there) return `${there} již existuje.`;
       return null;
     },
-    submit: async (to) => {
+    submit: async (typed) => {
+      const to = cleanRel(typed);
       if (dirty) await save();
+      await saveSide();
       try {
         await invoke("rename_path", { root, from, to });
       } catch (e) {
@@ -130,11 +145,16 @@ export function applyMove(from: string, to: string, isDir: boolean) {
   documentProgress.invalidate();
   const moved = (p: string) =>
     p === from ? to : isDir && p.startsWith(`${from}/`) ? to + p.slice(from.length) : p;
-  if (current) setCurrent(moved(current));
+  if (current) {
+    documentProgress.moved(current, moved(current));
+    setCurrent(moved(current));
+  }
+  retargetMain(moved);
   setMainFile(moved(mainFile));
   if (isDir && collapsedDirs.delete(from)) collapsedDirs.add(to);
   renameTabs(moved);
   sideMoved(moved);
+  if (root) void moveDrafts(root, moved);
   renderCrumb();
 }
 
@@ -337,6 +357,7 @@ export async function dropEntry(rel: string, isDir: boolean, target: DropTarget)
 
   if (to !== rel) {
     if (dirty) await save();
+    await saveSide();
     try {
       await invoke("rename_path", { root, from: rel, to });
     } catch (e) {

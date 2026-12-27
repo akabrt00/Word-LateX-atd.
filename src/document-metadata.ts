@@ -8,6 +8,7 @@ import { authorsFromLines } from "./semester-authors";
 import { faculties, semesterFields } from "./semester-form";
 import { readTemplateDetails, templateFields } from "./template-form";
 import { refreshFiles } from "./sidebar";
+import { detailsName, detailsNameFor } from "./details-name";
 
 interface SemesterDetails {
   faculty: string; title: string; authors: string[]; subject: string;
@@ -104,7 +105,7 @@ export async function editDocumentDetails(options: { orElse?: () => void } = {})
   dialog.className = "workspace-dialog";
   dialog.setAttribute("aria-labelledby", "document-details-title");
   dialog.innerHTML = `<form>
-    <div class="workspace-heading"><div><p class="tul-eyebrow">Titulní strana</p><h2 id="document-details-title">Údaje práce</h2></div><button type="button" class="icon-btn workspace-close" aria-label="Zavřít">×</button></div>
+    <div class="workspace-heading"><div><p class="tul-eyebrow">Titulní strana</p><h2 id="document-details-title">${detailsName()}</h2></div><button type="button" class="icon-btn workspace-close" aria-label="Zavřít">×</button></div>
     <p class="workspace-intro">Načítám údaje z dokumentu…</p>
     <fieldset class="semester-fields" disabled></fieldset>
     <p class="workspace-error" role="alert" hidden></p>
@@ -138,9 +139,10 @@ export async function editDocumentDetails(options: { orElse?: () => void } = {})
     // pane prevents a stale second editor from remaining over the changed style/source.
     await save();
     await closeSide();
-    if (root !== project || dirty) throw new Error("Projekt se změnil. Otevřete údaje práce znovu.");
+    const changed = () => new Error(`Projekt se změnil. Otevřete ${detailsName().toLowerCase()} znovu.`);
+    if (root !== project || dirty) throw changed();
     metadata = await invoke<EditableDetails>("read_document_details", { root: project });
-    if (root !== project || dirty) throw new Error("Projekt se změnil. Otevřete údaje práce znovu.");
+    if (root !== project || dirty) throw changed();
     if (metadata.kind === "semester") {
       inputs.innerHTML = semesterFields;
       const faculty = field<HTMLSelectElement>("#semester-faculty");
@@ -167,7 +169,9 @@ export async function editDocumentDetails(options: { orElse?: () => void } = {})
       field<HTMLInputElement>("#presentation-phone").value = d.phone;
     }
     field("#document-details-title").textContent = metadata.kind === "semester" ? "Údaje semestrální práce" : metadata.kind === "thesis" ? "Údaje závěrečné práce" : "Údaje prezentace";
-    field(".workspace-intro").textContent = "Upravte údaje titulní strany. Ostatní obsah dokumentu zůstane zachovaný.";
+    const slides = metadata.kind === "presentation";
+    if (slides) field(".tul-eyebrow").textContent = "Titulní snímek";
+    field(".workspace-intro").textContent = `Upravte údaje ${slides ? "titulního snímku" : "titulní strany"}. Ostatní obsah dokumentu zůstane zachovaný.`;
     inputs.disabled = false;
     submit.disabled = false;
     submit.textContent = "Uložit údaje";
@@ -218,7 +222,8 @@ export async function editDocumentDetails(options: { orElse?: () => void } = {})
         documentProgress.invalidate();
         if (copied) await refreshFiles();
         await openFile(snapshot.main);
-        setStatus(copied ? `Údaje práce uloženy, zadání je v ${copied}. Pro aktualizaci náhledu zvolte Překompilovat.` : "Údaje práce uloženy. Pro aktualizaci náhledu zvolte Překompilovat.", "ok");
+        const saved = `${detailsNameFor(metadata.kind === "presentation")} uloženy`;
+        setStatus(copied ? `${saved}, zadání je v ${copied}. Pro aktualizaci náhledu zvolte Překompilovat.` : `${saved}. Pro aktualizaci náhledu zvolte Překompilovat.`, "ok");
       }
       dialog.close();
     } catch (e) {

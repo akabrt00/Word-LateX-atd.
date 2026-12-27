@@ -35,10 +35,12 @@ export interface Settings {
   density: "comfortable" | "compact";
   /** Typing and deleting are marked with \added and \deleted. */
   trackChanges: boolean;
+  /** WORD-WYSIWYG-001: the page of Word mode looks like the PDF (when the look of the paper is known). */
+  pdfLook: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  fontSize: 13, order: {}, compileOnSave: false, compileOnType: false, vim: false, lineNumbers: "absolute", cellLineNumbers: false, spellCheck: true, mathPreview: true, density: "comfortable", trackChanges: false,
+  fontSize: 13, order: {}, compileOnSave: false, compileOnType: false, vim: false, lineNumbers: "absolute", cellLineNumbers: false, spellCheck: true, mathPreview: true, density: "comfortable", trackChanges: false, pdfLook: true,
 };
 export const FONT_MIN = 10;
 export const FONT_MAX = 24;
@@ -79,6 +81,7 @@ export async function loadSettings() {
     settings.mathPreview = parsed.mathPreview !== false;
     if (parsed.density === "compact") settings.density = "compact";
     settings.trackChanges = parsed.trackChanges === true;
+    settings.pdfLook = parsed.pdfLook !== false;
   } catch {}
   applySettings();
 }
@@ -106,6 +109,7 @@ export function applySettings() {
   trackPrefs.on = settings.trackChanges;
   renderTrackStatus();
   mathPrefs.on = settings.mathPreview;
+  document.dispatchEvent(new CustomEvent("pdf-look", { detail: settings.pdfLook }));
 
   Object.assign(editorPrefs, {
     vim: settings.vim,

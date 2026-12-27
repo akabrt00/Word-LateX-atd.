@@ -1,0 +1,1465 @@
+<!doctype html><meta charset="utf-8">
+<script type="module">
+// WORD-WYSIWYG-001, parts 3 and 4: the sheets of the Word page and the pictures of what the template makes, in the whole
+// application over an in-memory disk (only the Tauri commands are replaced; no desktop window). The PDF of the "compile" is
+// written here, so its pages begin where the test wants. Keys and mouse are real input events of the browser.
+const source = new DOMParser().parseFromString(await fetch("/index.html").then(r => r.text()), "text/html");
+source.querySelectorAll("script").forEach(script => script.remove());
+document.head.append(...source.head.querySelectorAll("link,style"));
+document.body.replaceChildren(...source.body.children);
+const result = document.createElement("pre"); result.id = "workspace-test-result"; result.hidden = true; document.body.append(result);
+let checks = 0, step = "start";
+const failures = [], tex = name => fetch("/@tex/" + name).then(r => { if (!r.ok) throw "V LaTeXu na tomto počítači chybí " + name; return r.arrayBuffer(); });
+const check = (condition, message) => { checks++; if (!condition) failures.push(`${step}: ${message}`); };
+const report = extra => { result.textContent = JSON.stringify({ ok: !failures.length, checks, error: failures.join("\n"), ...extra }); };
+let inputs = 0;
+const waiting = new Map();
+window.__inputDone = id => { waiting.get(id)?.(); waiting.delete(id); };
+const input = (method, params) => new Promise(done => { waiting.set(++inputs, done); window.__input(JSON.stringify({ id: inputs, method, params })); });
+const settle = (ms = 60) => new Promise(done => setTimeout(done, ms));
+const CODES = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, End: 35, Home: 36, Backspace: 8, Delete: 46, Enter: 13, PageUp: 33, PageDown: 34, Tab: 9, Escape: 27 };
+/** One key; `mods`: 1 Alt, 2 Ctrl, 8 Shift. */
+const key = async (name, mods = 0, times = 1) => {
+  for (let i = 0; i < times; i++) {
+    const letter = name.length === 1, params = { key: name, code: letter ? "Key" + name.toUpperCase() : name, windowsVirtualKeyCode: letter ? name.toUpperCase().charCodeAt(0) : CODES[name], modifiers: mods };
+    await input("Input.dispatchKeyEvent", { type: letter && !(mods & 2) ? "keyDown" : "rawKeyDown", ...params, ...(letter && !(mods & 2) ? { text: name } : name === "Enter" ? { type: "keyDown", text: "\r" } : {}) });
+    await input("Input.dispatchKeyEvent", { type: "keyUp", ...params });
+  }
+  await settle(30);
+};
+const mouse = (type, x, y, more = {}) => input("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1, ...more });
+const click = async (x, y) => { await mouse("mousePressed", x, y); await mouse("mouseReleased", x, y); await settle(40); };
+try {
+  if (!(await fetch("/@tex/lmroman12-regular.otf")).ok) { report({ skipped: "TeX Live with Latin Modern was not found on this computer" }); throw null; }
+  localStorage.clear();
+  await input("Emulation.setDeviceMetricsOverride", { width: 1300, height: 1000, deviceScaleFactor: 1, mobile: false });
+  const WORDS = "zkouska vzorek teplota tryska vrstva pevnost material rychlost podminka mereni zaznam prubeh hodnota odchylka postup orientace vlakno povrch rozmer signal kalibrace vyroba technologie prostredi".split(" ");
+  let seed = 7;
+  const word = () => WORDS[seed = (seed * 31 + 11) % 997, seed % WORDS.length];
+  const prose = (first, n) => first + " " + Array.from({ length: n }, word).join(" ") + ".";
+  const LONG = i => prose("Odstavec" + String.fromCharCode(97 + i), 95);
+  const SETUP = "\\TULtitle{Ukazkova prace}{Example thesis}\n\\TULauthor{Jmeno Prijmeni}\n\\TULsupervisor{Vedouci}\n\\TULyear{2026}";
+  const LINK = "adresa je dlouha a jeji text se zalomi na nekolik radku ".repeat(14).trim();
+  const MAIN = ["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia,amsmath}", "\\setdefaultlanguage{czech}", SETUP, "\\begin{document}", "\\ThesisStart{male}", "",
+    "\\begin{abstractCZ}", "Text abstraktu.", "\\end{abstractCZ}", "", "\\begin{keywordsCZ}", "vzorek, tryska", "\\end{keywordsCZ}", "", "\\begin{acknowledgement}", "Dekuji.", "\\end{acknowledgement}", "", "\\tableofcontents", "",
+    "\\chapter{Uvod}", ...Array.from({ length: 9 }, (_, i) => [LONG(i) + (i === 1 ? " S poznamkou\\footnote{Prvni poznamka na sve strane.}." : i === 7 ? " S dalsi\\footnote{Druha poznamka pod carou.}." : ""), ""]).flat(),
+    "\\section{Rovnice}", "Text nad rovnici.", "", "\\begin{equation}", "a = b", "\\end{equation}", "", "\\begin{equation}", "c = d", "\\label{eq:druha}", "\\end{equation}", "",
+    "\\chapter{Metodika}", "Text druhe kapitoly s odkazem \\href{https://www.tul.cz}{" + LINK + "} a koncem vety.", "", "\\begin{equation}", "e = f", "\\end{equation}", "", "Pred koncem strany.", "", "\\newpage", "", "Po konci strany.", "",
+    "\\begin{table}[ht]", "\\caption{Stejny popisek}", "\\begin{tabular}{ll}", "A & B \\\\", "\\end{tabular}", "\\end{table}", "", "Mezi tabulkami.", "", "\\begin{table}[ht]", "\\caption{Stejny popisek}", "\\begin{tabular}{ll}", "C & D \\\\", "\\end{tabular}", "\\end{table}", "",
+    "\\chapter{Zaver}", "Posledni text prace.", "", "\\end{document}", ""].join("\n");
+
+  /** A small PDF: for every page its lines [text, baseline from the top in pt, size]. */
+  const pdfOf = (pages, width = 595.28, height = 841.89) => {
+    const parts = [], at = [];
+    let out = "%PDF-1.4\n";
+    const add = s => { at.push(out.length); out += `${at.length} 0 obj\n${s}\nendobj\n`; };
+    const kids = pages.map((_, i) => `${4 + 2 * i} 0 R`).join(" ");
+    add("<</Type/Catalog/Pages 2 0 R>>"); add(`<</Type/Pages/Count ${pages.length}/Kids[${kids}]>>`); add("<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>");
+    pages.forEach((lines, i) => {
+      add(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${width} ${height}]/Resources<</Font<</F 3 0 R>>>>/Contents ${5 + 2 * i} 0 R>>`);
+      const s = lines.map(([t, y, size = 12]) => `BT /F ${size} Tf 1 0 0 1 100 ${(height - y).toFixed(2)} Tm (${t.replace(/[\\()]/g, "\\$&")}) Tj ET`).join("\n");
+      add(`<</Length ${s.length}>>stream\n${s}\nendstream`);
+    });
+    const xref = out.length;
+    out += `xref\n0 ${at.length + 1}\n0000000000 65535 f \n${at.map(n => String(n).padStart(10, "0") + " 00000 n \n").join("")}trailer<</Size ${at.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF`;
+    return new TextEncoder().encode(out).buffer;
+  };
+  let disk = {}, compiled = null, binary = {}, broken = false, thesis = true;
+  const need = rel => { if (!(rel in disk)) throw "The system cannot find the file specified."; return rel; };
+  const commands = {
+    list_files: () => Object.keys(disk).filter(f => !f.startsWith(".")), list_dirs: () => [], file_sizes: () => ({}),
+    read_file: ({ rel }) => disk[need(rel)], read_document: ({ rel }) => ({ content: disk[need(rel)], revision: "r:" + disk[rel] }),
+    save_document: ({ rel, content }) => { disk[need(rel)] = content; return "r:" + content; }, write_file: ({ rel, content }) => { disk[rel] = content; },
+    recovery_save: () => {}, recovery_load: () => null, recovery_clear: () => {}, recovery_list: () => [], history_list: () => [], history_checkpoint: () => {},
+    initial_project: () => null, git_status: () => [], "plugin:dialog|message": () => "Yes", lab_word_support: () => null,
+    lab_analyze: () => ({ bufferRevision: "", blocks: [], images: [], png: [], widthBp: 0, heightBp: 0, parseMs: 0, thesis, paper: true, setup: [], main: null, files: [] }),
+    lab_numbers: () => ({ known: true, labels: [], captions: [["table", "Stejny popisek", "2.1"], ["table", "Stejny popisek", "2.2"]], elsewhere: [] }), lab_sources: () => [],
+    lab_tex_font: ({ name }) => tex(name),
+    lab_hyphenation: async () => ({ patterns: new TextDecoder().decode(await tex("hyph-cs.pat.txt")), exceptions: new TextDecoder().decode(await tex("hyph-cs.hyp.txt")) }),
+    spell_available: () => true, spell_check: ({ words }) => words.filter(w => w === "posledni" || w === "Posledni"), spell_suggest: () => [], spell_learn: () => {}, spell_ignore: () => {},
+    read_binary: ({ rel }) => { if (!binary[rel]) throw "The system cannot find the file specified."; return binary[rel].slice(0); },
+    read_document_details: () => { throw "FILE_CONFLICT: only the way to the form is tested here"; },
+    compile: () => { binary["build/main.pdf"] = compiled; return { ok: true, engine: "xelatex", log: "", pdf: "build/main.pdf" }; },
+  };
+  window.__TAURI_INTERNALS__ = { invoke: async (command, args) => { if (!commands[command]) throw `Not in this test: ${command}`; return commands[command](args); }, transformCallback: () => 0 };
+  const until = async (test, message) => { for (let i = 0; i < 100 && !test(); i++) await settle(); check(test(), message); };
+  // The look comes on a while after the paper is open, on a busy computer later still: the button tells what is wanted, not what is there yet.
+  const lookIs = async on => { if (($("wz-pdf-look").getAttribute("aria-pressed") === "true") !== on) $("wz-pdf-look").click(); await until(() => look.pageLookOn() === on, "The look is " + (on ? "on" : "off")); };
+  // Another scale of the screen is told to nobody in a browser without a window, so the check tells it itself.
+  const screens = [], media = window.matchMedia.bind(window); window.matchMedia = q => { const m = media(q); if (/resolution/.test(q)) screens.push(m); return m; };
+  await import("/src/main.ts");
+  const project = await import("/src/project.ts"), look = await import("/src/page-look.ts"), sheets = await import("/src/page-sheets.ts"), { view: sourceView } = await import("/src/editor.ts");
+  const $ = id => document.getElementById(id), panel = $("lab-projection"), page = panel.querySelector(".lab-page"), blocks = $("lab-blocks"), notes = $("lab-footnotes"), text = () => sourceView.state.doc.toString();
+  const PX = 96 / 72.27, near = (a, b, by = 1) => Math.abs(a - b) <= by, zoom = () => Number(page.style.zoom) || 1, now = () => sheets.sheetsNow();
+  let opened = 0;
+  const open = async (main, template = "tul-thesis") => { if (opened) await project.save(); disk = { "main.tex": main, ".tulwriter/project.json": JSON.stringify({ main: "main.tex", template }) }; await project.openProject("C:/P" + ++opened); await settle(300); mode("word"); };
+  const mode = m => document.querySelector(`#lab-modes [data-mode=${m}]`).click();
+  const paragraphs = () => look.lookParts().flatMap(p => p.view ? look.lookLines(p.view).map(l => ({ ...l, view: p.view, dom: p.view.nodeDOM(l.pos) })) : []);
+  const para = start => paragraphs().find(p => p.node.textContent.startsWith(start));
+  const layer = () => page.querySelector(".pdf-sheets"), papers = () => [...layer().querySelectorAll(":scope>.pdf-sheet")], number = k => papers()[k].querySelector(".pdf-sheet-number")?.dataset.text ?? "";
+  /** The first row of every sheet as its text. */
+  const lineText = i => { const { flow } = now(), e = flow.entries.find((x, j) => x.row <= i && i < (flow.entries[j + 1]?.row ?? Infinity)), n = i - e.row; return e.starts.length > 1 ? e.text.slice(e.starts[n], e.starts[n + 1]).trim() : e.text; };
+  const sheetOf = i => now().placed.sheets.findIndex(s => i >= s.from && i < s.to);
+  const chapter = title => now().flow.entries.find(e => e.text === title).row;
+  /** Everything the plan says stands there in the browser: cards, blocks and the first letters of the lines that open a sheet. */
+  const inPlace = where => {
+    const n = now(), parts = look.lookParts(), top = page.getBoundingClientRect().top;
+    let worst = 0, who = -1;
+    n.flow.rows.forEach((row, i) => { if (n.flow.where[i].at !== "card") return; const d = (parts[n.flow.part[i]].card.getBoundingClientRect().top - top) / zoom() - n.placed.tops[i]; if (Math.abs(d) > Math.abs(worst)) { worst = d; who = i; } });
+    check(Math.abs(worst) < 0.6, `${where}: every card stands where its sheet has it: ${worst.toFixed(2)} at row ${who}`);
+    for (const s of n.placed.sheets) {
+      const w = n.flow.where[s.from], view = parts[n.flow.part[s.from]].view;
+      if (w.at !== "line" || w.cut >= 0) continue;
+      const c = view.coordsAtPos(n.flow.base[s.from] + w.pos, 1), y = ((c.top + c.bottom) / 2 - top) / zoom();
+      check(y > n.placed.tops[s.from] - 1 && y < n.placed.tops[s.from] + n.flow.rows[s.from].tall + 1, `${where}: the line that opens sheet at ${s.top.toFixed(0)} stands there: ${y.toFixed(1)}, ${n.placed.tops[s.from].toFixed(1)}`);
+    }
+    check(papers().length === n.placed.sheets.length && papers().every((p, k) => near((p.getBoundingClientRect().top - top) / zoom(), n.placed.sheets[k].top, 0.6)), `${where}: a paper under every page`);
+  };
+
+  /** Size of the interface, zoom, narrow window, dialogs, a PDF of this very text, remarks and dark themes: found by the testers of 25 December. */
+  const displayChecks = async () => {
+    const { updateAppearance } = await import("/src/appearance.ts"), themes = await import("/src/themes.ts"), scale = $("ux-scale"), size = (width, height = 1000, deviceScaleFactor = 1) => input("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor, mobile: false });
+    const setScale = async v => { scale.value = v; scale.dispatchEvent(new Event("change")); await settle(300); }, novel = () => [...blocks.querySelectorAll("[data-pdf-note]")].filter(e => /novější/.test(e.dataset.pdfNote)).map(e => e.dataset.pdfNote);
+    const CODE = "\\begin{verbatim}\nfor kus in range(3):\n    print(kus)\n\\end{verbatim}", draw = c => `\\begin{tikzpicture}\n\\draw[->] (0,0) -- (4,0) node[right] {osa ${c}};\n\\draw[thick,blue] (0,0) .. controls (1,2) and (2,0) .. (4,2);\n\\end{tikzpicture}`;
+    const LONGS = [20, 0, 1, 2, 3, 4].map(LONG);
+    // [source, what the PDF prints of it]
+    const PARTS = [["\\section{Uvod}", "1 Uvod"], ...LONGS.slice(1).map(t => [t, t]), ["Vzorecek $k=m+n+p+q+r$ " + LONGS[0], "Vzorecek k = m + n + p + q + r " + LONGS[0]],
+      ["Vedouci doplnil \\replaced[id=JT]{lepsi vyraz pro mereni}{puvodni vyraz} uprostred vety, ktera dal pokracuje.", "Vedouci doplnil lepsi vyraz pro mereni puvodni vyrazJT uprostred vety, ktera dal pokracuje."],
+      ["Dalsi veta ma \\added[id=JT]{celou doplnenou cast vety} a \\replaced[id=JT]{jine slovo v textu}{stare slovo} na konci teto vety.", "Dalsi veta ma celou doplnenou cast vetyJT a jine slovo v textu stare slovoJT na konci teto vety."],
+      [draw("x"), "osa x"], ["Text mezi obema kresbami vozidla.", "Text mezi obema kresbami vozidla."], [draw("y"), "osa y"], ["Tato veta ma poznamku vedouciho\\comment[id=JT]{Overit cislo.} a jeste konec.", "Tato veta ma poznamku vedouciho [JT1] a jeste konec."],
+      ["\\begin{figure}[ht]\n\\centering\n\\includegraphics[width=5cm]{x.png}\n\\caption{Popisek jedineho obrazku}\n\\label{fig:x}\n\\end{figure}", "Obrazek 1: Popisek jedineho obrazku"],
+      ["Radek nad ukazkou typu (g, p, y).", "Radek nad ukazkou typu (g, p, y)."], [CODE, "for kus in range(3):", "print(kus)"], ["Radek pod ukazkou kodu.", "Radek pod ukazkou kodu."]];
+    const PAPER = "\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern,graphicx,tikz,changes}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\n\\TitulniStrana\n" + PARTS.map(p => p[0]).join("\n\n") + "\n\n\\end{document}\n";
+    const pages = [[["SEMESTRALNI PRACE", 200]], []]; let last = 0, stripOn = 0;
+    for (const t of PARTS.flatMap(([, ...lines]) => lines)) for (const line of t.match(/.{1,80}(?: |$)/g)) { let page = pages[pages.length - 1]; if (page.length > 40) pages.push(page = []); const y = 165 + 14.5 * page.length; if (line.startsWith("Radek nad")) { last = y; stripOn = pages.length; } page.push([line.trim(), y]); }
+    // Found on the disk: nobody knows whether it is of this text, so it is compared.
+    thesis = false; binary = { "build/main.pdf": pdfOf(pages) }; await size(1300);
+    const start = async () => { await open(PAPER, "tul-semester"); await until(() => layer() && now()?.placed.sheets.length > 1 && blocks.querySelectorAll(".pdf-shot").length > 1, "The paper and its PDF are read"); await settle(500); };
+
+    step = "display: the size of the interface";
+    const sizes = [], ends = [];
+    for (const ui of [1.2, .9, 1]) {
+      await updateAppearance({ uiScale: ui }); if (ui === 1.2) await start(); else await settle(500);
+      const n = now(), parts = look.lookParts(), top = page.getBoundingClientRect().top, all = zoom() * ui, of = i => n.flow.rows.findIndex((_, r) => n.flow.part[r] === i);
+      const worst = parts.map((p, i) => [p.card && of(i) >= 0 && n.flow.where[of(i)].at === "card" ? Math.abs((p.card.getBoundingClientRect().top - top) / all - n.placed.tops[of(i)]) : 0, p.card?.textContent.slice(0, 30)]).sort((a, b) => b[0] - a[0])[0];
+      check(worst[0] < 1, `${ui}: the cards stand on their sheets: ${worst}`);
+      const p = para("Vzorecek"), line = p.laid?.lines[0];
+      ends.push(line ? (p.dom.getBoundingClientRect().right - p.view.coordsAtPos(p.pos + line.to, -1).right) / all : NaN);
+      sizes.push(paragraphs().map(l => l.laid?.lines.map(x => x.from).join()).join("|") + " " + papers().length);
+    }
+    check(ends.every(e => near(e, ends[2], 1.5)), "A line with a formula ends in the same place: " + ends.map(e => e.toFixed(1)));
+    check(new Set(sizes).size === 1, "The same lines and sheets in every size: " + sizes.map(s => s.slice(-3)));
+
+    step = "display: a PDF of this very text";
+    check(!novel().length, "Tracked changes and drawings do not make the PDF older: " + novel().join(" | "));
+    const strip = [...now().pictures.values()].flatMap(p => p.pieces).find(p => p.page === stripOn && p.from > last && p.from < last + 20);
+    check(strip?.from >= last + 3, `The strip begins under the lower ends of the letters above it: ${strip?.from.toFixed(1)}, ${last}`);
+    { const p = para("Odstavecc"); p.view.focus(); p.view.dispatch(p.view.state.tr.insertText("x", p.pos + 30)); await settle(400); }
+    { const chip = blocks.querySelector(".pdf-pictured[data-pdf-note]>.lab-paper-chip"), said = chip?.getAttribute("aria-description") ?? ""; check(novel().length && said.includes(chip.title) && /novější/.test(said), "Something was typed: the note, and still what a click does: " + said); }
+    await key("z", 2); await settle(600);
+
+    step = "display: remarks";
+    { const mark = blocks.querySelector(".lab-rev-comment"), bubble = mark.querySelector(".lab-rev-bubble").getBoundingClientRect(), p = mark.closest("p").getBoundingClientRect(), text = para("Tato veta").dom.getBoundingClientRect();
+      check(bubble.left >= p.right && bubble.width / zoom() < 50 && near((bubble.top + bubble.bottom) / 2, (text.top + text.bottom) / 2, 8), "The bubble stands in the margin beside its line: " + [bubble.left, p.right, bubble.width].map(Math.round));
+      check(mark.getAttribute("role") === "img" && /Overit cislo/.test(mark.getAttribute("aria-label")), "and a screen reader reads the remark"); }
+
+    step = "display: zoom and a narrow window";
+    for (const caret of [false, true]) {
+      const at = () => para("Odstavecd").dom.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+      await setScale("fit"); panel.scrollTop += at() - 330; await settle(200);
+      if (caret) { const r = para("Odstavecd").dom.getBoundingClientRect(); await click(r.left + 60, r.top + 8); } else document.activeElement.blur();
+      const seat = at(), seen = [];
+      for (const v of ["1.5", "0.8", "fit"]) { await setScale(v); seen.push(at()); }
+      for (const w of [850, 1300]) { await size(w); await settle(400); seen.push(at()); }
+      check(seen.every(s => near(s, seat, caret ? 8 : 40)), `The reader stays at the same text${caret ? " with the caret" : ""}: ${seat.toFixed()} -> ${seen.map(s => s.toFixed())}`);
+    }
+    { await size(820); await settle(300); const bar = $("ws-zoom-label").getBoundingClientRect(); check(bar.right <= innerWidth && $("ws-page").getBoundingClientRect().width > 30, `The zoom of the status bar is in the narrowest window: ${bar.right} of ${innerWidth}`); }
+    { await size(1100); await setScale("1.5"); panel.scrollLeft = 100; await settle(100); check(panel.scrollLeft > 50 && near($("word-toolbar").getBoundingClientRect().left, panel.getBoundingClientRect().left), "The ribbon stays when the page is moved sideways: " + $("word-toolbar").getBoundingClientRect().left); panel.scrollLeft = 0; await size(1300); await setScale("fit"); }
+
+    step = "display: another screen";
+    { const canvas = () => blocks.querySelector(".pdf-shot canvas"); panel.scrollTop = 0; await until(() => canvas(), "The title page is drawn"); const width = canvas()?.width; await size(1300, 1000, 1.5); screens.at(-1)?.dispatchEvent(new Event("change")); await until(() => canvas()?.width > width * 1.4, "Its picture is as fine as the new screen: " + [width, canvas()?.width]); await size(1300); screens.at(-1)?.dispatchEvent(new Event("change")); await settle(300); }
+
+    step = "display: Escape in dialogs";
+    CODES.Escape = 27;
+    const caretIn = async () => { const p = para("Text mezi"); panel.scrollTop += p.dom.getBoundingClientRect().top - 500; await settle(150); const r = p.dom.getBoundingClientRect(); await click(r.left + 60, r.top + 8); }, inText = () => !!document.activeElement?.closest("#lab-blocks .ProseMirror");
+    for (const id of ["wi-equation", "wi-footnote", "wi-symbol", "wi-table"]) {
+      await caretIn(); $("rb-tab-insert").focus(); $("rb-tab-insert").click(); $(id).click();
+      if (id === "wi-equation") { await until(() => document.activeElement?.tagName === "MATH-FIELD", "The formula editor is there"); await key("x"); }
+      await settle(150); await key("Escape"); await settle(200);
+      check(!document.querySelector("dialog[open],.wi-popup:not([hidden])") && inText(), `${id}: one Escape closes it and the caret is in the text: ${document.activeElement?.tagName}.${document.activeElement?.className}`);
+      document.querySelector("#wi-cancel")?.click();
+    }
+    $("rb-tab-home").click();
+    await caretIn(); await key("a", 2); await settle(100); check(/ne celá práce/.test($("lab-projection-note").textContent), "Ctrl+A says that it took one text only: " + $("lab-projection-note").textContent);
+
+    step = "display: editors of captions";
+    { let listening = 0; const add = document.addEventListener, remove = document.removeEventListener;
+      document.addEventListener = function (type, ...rest) { if (type === "selectionchange") listening++; return add.call(this, type, ...rest); }; document.removeEventListener = function (type, ...rest) { if (type === "selectionchange") listening--; return remove.call(this, type, ...rest); };
+      const captions = blocks.querySelectorAll(".lab-cap-rich .ProseMirror").length;
+      for (let i = 0; i < 3; i++) { await caretIn(); await key("x"); await settle(400); await key("z", 2); await settle(600); }
+      delete document.addEventListener; delete document.removeEventListener;
+      check(captions === 1 && listening <= 1, `A page drawn again lets the old ones go: ${listening} more, ${captions} captions`); }
+
+    step = "display: dark theme";
+    { const pen = document.createElement("canvas").getContext("2d"), rgb = c => { pen.clearRect(0, 0, 1, 1); pen.fillStyle = c; pen.fillRect(0, 0, 1, 1); return [...pen.getImageData(0, 0, 1, 1).data].slice(0, 3).map(v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); }, light = c => { const [r, g, b] = rgb(c); return .2126 * r + .7152 * g + .0722 * b; };
+      const ratio = (el, on) => { const [a, b] = [getComputedStyle(el).color, getComputedStyle(on).backgroundColor].map(light).sort((p, q) => q - p); return (a + .05) / (b + .05); };
+      for (const id of ["tul-dark", "solarized-dark"]) { themes.applyTheme(themes.BUILT_IN.find(t => t.id === id)); await settle(200); const sheet = papers()[1], text = sheet.querySelector(".pdf-sheet-text"); text.style.setProperty("--pdf-ink", "#000"); const r = ratio(text, sheet); check(r >= 4.5, `${id}: a page number that is black in the PDF is readable: ${r.toFixed(2)}`); }
+      themes.applyTheme(themes.BUILT_IN.find(t => t.id === "tul-light")); }
+    check(text() === PAPER, "The source is as it was"); binary = {};
+  };
+
+  step = "sheets";
+  await open(MAIN);
+  await until(() => page.classList.contains("pdf-paged") && now()?.placed.sheets.length > 6, "The page is made of sheets");
+  await settle(400);
+  {
+    const n = now(), box = papers().map(p => p.getBoundingClientRect());
+    check(box.every(b => near(b.width / zoom(), 597.508 * PX) && near(b.height / zoom(), 845.047 * PX)), "Every sheet is an A4: " + box.map(b => (b.height / zoom()).toFixed(1)));
+    check(box.every((b, i) => !i || near((b.top - box[i - 1].bottom) / zoom(), 18)), "with a gap between them");
+    check(near((page.getBoundingClientRect().height) / zoom(), n.placed.height, 1.5), "and the page ends with the last one");
+    check([...blocks.children].every(c => c.classList.contains("lab-object")) && layer().parentElement === page && !blocks.contains(layer()), "The sheets lie under the text, the cards stay children of #lab-blocks");
+    const uvod = sheetOf(chapter("Uvod")), metodika = sheetOf(chapter("Metodika")), zaver = sheetOf(chapter("Zaver"));
+    check([["Uvod", uvod], ["Metodika", metodika], ["Zaver", zaver]].every(([t, k]) => n.placed.sheets[k].from === chapter(t)), "A chapter begins a sheet");
+    check(metodika >= uvod + 2, `The first chapter is longer than one sheet: ${uvod}, ${metodika}`);
+    const head = blocks.querySelector("h1"), top = (head.getBoundingClientRect().top - papers()[uvod].getBoundingClientRect().top) / zoom();
+    check(top > 72.27 * PX && top < 200 * PX, "The heading of a chapter stands under the top margin: " + top);
+    check(near((para("Odstavec").dom.getBoundingClientRect().left - papers()[uvod].getBoundingClientRect().left) / zoom(), 100.725 * PX), "Left margin");
+    check(sheetOf(chapter("Po konci strany.")) === sheetOf(chapter("Pred koncem strany.")) + 1, "\\newpage begins a sheet");
+    check(number(0) === "" && number(uvod) === String(n.shown[uvod].page), "Numbers of the pages: " + papers().map((_, k) => number(k)));
+    check(n.shown[uvod].page === 6, "Title page, assignment, declaration, abstract and contents stand before the text: " + n.shown[uvod].page);
+    check(getComputedStyle(papers()[uvod].querySelector(".pdf-sheet-number"), "::before").content.includes(number(uvod)), "The number is drawn");
+    for (let k = uvod; k < metodika; k++) {
+      const s = n.placed.sheets[k], last = s.to - 1, foot = s.top + (72.27 + 654.413) * PX;
+      check(n.placed.tops[last] + n.flow.rows[last].tall < foot + 8 && (!s.notes || s.notes + 14 < foot + 8), "Nothing goes over the bottom margin of sheet " + k);
+      const row = n.flow.rows[s.from], after = n.flow.rows[s.from + 1];
+      check(!(row.kind === "line" && row.last && !row.first) && !(n.flow.rows[last].kind === "line" && n.flow.rows[last].first && !n.flow.rows[last].last), "No widow and no club on sheet " + k);
+      void after;
+    }
+    inPlace("first drawing");
+  }
+
+  step = "what the template makes, before a compile";
+  {
+    const parts = look.lookParts(), title = parts.find(p => p.made === "title").card, toc = parts.find(p => p.made === "contents").card, chip = title.querySelector(".lab-paper-chip");
+    check(title.classList.contains("pdf-waiting") && getComputedStyle(title, "::after").content.includes("▶ Kompilovat"), "The title page says when it will be there: " + getComputedStyle(title, "::after").content);
+    check(toc.classList.contains("pdf-waiting") && toc.dataset.pdfNote.startsWith("Obsah se tu ukáže po ▶ Kompilovat"), "and the contents: " + toc.dataset.pdfNote);
+    check(chip.getBoundingClientRect().height > 10 && getComputedStyle(chip).opacity === "1" && chip.tabIndex === 0, "The chip is seen and can be reached by Tab");
+    check(chip.getAttribute("aria-description")?.includes("Kompilovat"), "A screen reader hears the sentence too");
+    check(sheetOf(now().flow.part.indexOf(parts.findIndex(p => p.made === "contents"))) > 0 && papers().length === now().placed.sheets.length, "The contents have a sheet of their own");
+    const blank = [...title.querySelectorAll(".pdf-blank")], sheetTop = k => papers()[k].getBoundingClientRect();
+    check(blank.map(b => b.dataset.text).join("|") === "Zadání: ukáže se po ▶ Kompilovat.|Prohlášení: ukáže se po ▶ Kompilovat.", "The assignment and the declaration have sheets of their own: " + blank.map(b => b.dataset.text));
+    check(blank.every((b, i) => { const r = b.getBoundingClientRect(), s = sheetTop(i + 1); return r.top > s.top + 60 && r.bottom < s.top + 200 && b.getAttribute("aria-hidden") === "true"; }), "each with its sentence at the top");
+    check(now().shown.slice(0, 4).map(s => s.page + ":" + s.number).join("|") === "1:|2:|3:|4:4", "Four sheets, four pages: " + now().shown.slice(0, 4).map(s => s.page + ":" + s.number).join("|"));
+  }
+
+  step = "front matter";
+  {
+    const front = [...blocks.querySelectorAll(".pdf-front")], shown = front.map(c => [c.dataset.frontTitle, c.dataset.frontName].filter(Boolean).join("/"));
+    check(shown.join("|") === "Ukazkova prace/Abstrakt|Poděkování", "Titles as the class prints them: " + shown.join("|"));
+    check(blocks.querySelector("p.pdf-run")?.dataset.run.startsWith("Klíčová slova"), "Key words begin with their name: " + blocks.querySelector("p.pdf-run")?.dataset.run);
+    check(!page.innerText.includes("Poděkování") || [...blocks.querySelectorAll(".lab-paper-chip")].some(c => c.textContent.includes("Poděkování")), "The title is only drawn");
+  }
+
+  step = "notes";
+  {
+    const n = now(), items = [...notes.children], top = page.getBoundingClientRect().top;
+    check(items.length === 2, "Two notes");
+    items.forEach((li, i) => {
+      const row = n.flow.notes.findIndex((list, r) => list && n.flow.notes.slice(0, r).flat().filter(Boolean).length + list.length > i), k = sheetOf(row), s = n.placed.sheets[k], y = (li.getBoundingClientRect().top - top) / zoom();
+      check(y > n.placed.tops[s.to - 1] && y < s.top + s.height, `Note ${i + 1} stands at the foot of the sheet of its mark: ${y.toFixed(0)}, sheet ${k}`);
+      const rule = papers()[k].querySelector(".pdf-sheet-rule");
+      check(!!rule && rule.getBoundingClientRect().top < li.getBoundingClientRect().top + 4 && near(rule.getBoundingClientRect().width / zoom(), 0.4 * 426.791 * PX, 2), "with the rule over it");
+      check(near(parseFloat(getComputedStyle(li).fontSize), 10 * PX, 0.1) || near(parseFloat(getComputedStyle(li).fontSize), 9.96 * PX, 0.1), "and its size: " + getComputedStyle(li).fontSize);
+    });
+  }
+
+  step = "numbers of formulas and captions";
+  {
+    const shown = [...blocks.querySelectorAll(".lab-eq")].map(e => { const own = getComputedStyle(e, "::after").content; return e.dataset.live ?? e.dataset.num + own; });
+    check(shown.join() === "1.1,1.2,2.1", "Formulas are counted as the template counts them: " + shown.join());
+    check(![...blocks.querySelectorAll(".lab-eq")].some(e => /\(\?\)/.test(getComputedStyle(e, "::after").content)), "No (?) is left");
+    const caps = [...blocks.querySelectorAll("[data-caption]")].map(c => c.dataset.caption);
+    check(caps.length === 2 && caps[0].includes("2.1") && caps[1].includes("2.2"), "Two equal captions have their own numbers: " + caps.join("|"));
+  }
+
+  step = "nothing in the text";
+  {
+    check(text() === MAIN, "The source is as it was");
+    const inner = page.innerText;
+    check(!/pdf-|\u200b/.test(inner) && papers().every(p => !p.innerText && !p.textContent), "The sheets have no text of their own");
+    check(!papers().some(p => p.querySelector("[tabindex],button,a")) && layer().getAttribute("aria-hidden") === "true", "and nothing for a screen reader");
+    getSelection().selectAllChildren(page);
+    check(!getSelection().toString().includes(String.fromCharCode(8203)) && ![...getSelection().toString().split("\n")].some(l => /^\d+$/.test(l.trim())), "Everything selected has no number of a page");
+    getSelection().removeAllRanges();
+    const field = $("word-find");
+    field.value = "Strana"; field.dispatchEvent(new Event("input", { bubbles: true })); await settle(200);
+    check(![...CSS.highlights.get("lab-find") ?? []].length, "Find finds nothing of the sheets");
+    field.value = ""; field.dispatchEvent(new Event("input", { bubbles: true })); await settle(100);
+  }
+
+  step = "status bar";
+  {
+    const uvod = sheetOf(chapter("Uvod")), n = now();
+    panel.scrollTop += papers()[uvod].getBoundingClientRect().top - panel.getBoundingClientRect().top + 30; await settle(150);
+    check($("ws-page").textContent === `Strana 6 z ${n.total}`, "The page in view: " + $("ws-page").textContent);
+    panel.scrollTop = 0; await settle(150);
+    check($("ws-page").textContent === `Strana 1 z ${n.total}`, "and the first one: " + $("ws-page").textContent);
+    check($("ws-page").nextElementSibling?.id === "ws-words", "before the number of words");
+  }
+
+  /** The first sheet that divides a paragraph. */
+  const divided = (from = 0) => { const n = now(); return n.placed.sheets.findIndex((s, k) => k > from && n.flow.where[s.from].at === "line" && n.flow.where[s.from].cut < 0); };
+  const rowBox = i => { const n = now(), b = page.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + (n.placed.tops[i] + n.flow.rows[i].tall / 2) * zoom() }; };
+  const reveal = async i => { panel.scrollTop += rowBox(i).y - panel.getBoundingClientRect().bottom + 90; await settle(150); };
+  /** The row the caret is on. */
+  const caretRow = () => { const v = look.lookParts().find(p => p.view?.hasFocus())?.view; if (!v) return -1; const n = now(), c = v.coordsAtPos(v.state.selection.head, 1), y = ((c.top + c.bottom) / 2 - page.getBoundingClientRect().top) / zoom(); return n.placed.tops.findIndex((t, i) => y >= t && y <= t + n.flow.rows[i].tall); };
+  const scale = $("lab-scale") ?? $("ux-scale");
+  scale.value = "0.8"; scale.dispatchEvent(new Event("change")); await settle(300);
+  inPlace("80 %");
+
+  step = "caret over the gap";
+  {
+    const k = divided(), row = now().placed.sheets[k].from;
+    check(k > 0, "A paragraph is divided between two sheets");
+    await reveal(row);
+    let at = rowBox(row - 1);
+    await click(at.x, at.y);
+    check(caretRow() === row - 1, `A click on the last line of a sheet: ${caretRow()}, ${row - 1}`);
+    await key("ArrowDown"); await settle(80); check(caretRow() === row, `Down goes over the gap: ${caretRow()}`);
+    const x = getSelection().getRangeAt(0).getBoundingClientRect().left;
+    check(near(x, at.x, 12), "and keeps its place across: " + (x - at.x));
+    await key("ArrowUp"); await settle(80); check(caretRow() === row - 1, `Up goes back: ${caretRow()}`);
+    await key("ArrowDown"); await key("Home"); await settle(80);
+    const v = look.lookParts().find(p => p.view?.hasFocus()).view, first = v.state.selection.head;
+    check(caretRow() === row, "Home stays on the first line of the sheet");
+    await key("ArrowLeft"); await settle(80); check(caretRow() === row - 1 && v.state.selection.head === first - 1, "Left goes to the sheet above");
+    await key("End"); await settle(80);
+    check(near(getSelection().getRangeAt(0).getBoundingClientRect().top, rowBox(row - 1).y, 14), "End is drawn at the end of the line above the gap");
+    // The gap, the margins.
+    const s = now().placed.sheets[k], top = page.getBoundingClientRect().top;
+    await click(at.x, top + (s.top + 30) * zoom()); check(caretRow() === row, `A click in the top margin goes to the first line: ${caretRow()}`);
+    check(near(getSelection().getRangeAt(0).getBoundingClientRect().left, at.x, 12), "under the mouse");
+    await click(at.x, top + (s.top - 60) * zoom()); check(caretRow() === row - 1, `one in the bottom margin to the last line: ${caretRow()}`);
+    await click(page.getBoundingClientRect().left + 20, rowBox(row + 1).y); check(caretRow() === row + 1, `one in the left margin to the line beside it: ${caretRow()}, ${row + 1}`);
+    await click(at.x, top + (s.top - 9) * zoom()); check([row - 1, row].includes(caretRow()), `one between two sheets to the nearest line: ${caretRow()}`);
+    // A selection by the mouse and by keys.
+    const a = rowBox(row - 2), b = rowBox(row + 1);
+    await mouse("mousePressed", a.x, a.y); for (let i = 1; i < 7; i++) await mouse("mouseMoved", a.x, a.y + (b.y - a.y) * i / 6, { buttons: 1 }); await mouse("mouseReleased", a.x, b.y); await settle();
+    const dragged = getSelection().toString().replace(/\s+/g, " "), wanted = v.state.doc.textBetween(v.state.selection.from, v.state.selection.to);
+    check(!v.state.selection.empty && dragged.length > 150 && wanted.replace(/\s+/g, " ") === dragged, "Dragging over the gap selects the text and nothing else: " + dragged.length);
+    check(caretRow() === row + 1, "to the line of the mouse: " + caretRow());
+    await click(a.x, a.y); await key("ArrowDown", 8, 3); await settle(80);
+    check(caretRow() === row + 1 && !v.state.selection.empty, "Shift+Down over the gap: " + caretRow());
+    const view = v.state.selection, copied = new DataTransfer(), event = new ClipboardEvent("copy", { clipboardData: copied, bubbles: true, cancelable: true });
+    v.dom.dispatchEvent(event);
+    check(copied.getData("text/plain") === v.state.doc.textBetween(view.from, view.to) && !/pdf-|--pdf/.test(copied.getData("text/html")), "A copy has nothing of the sheets");
+    const before = panel.scrollTop;
+    await click(a.x, a.y); await key("PageDown"); await settle(200);
+    const down = panel.scrollTop, far = caretRow();
+    check(down > before + 150 && far > row, `Page Down goes on: ${down - before}, ${far}`);
+    await key("PageUp"); await settle(200);
+    // How far the browser goes differs with the paragraphs in the way, with the sheets as without them.
+    check(panel.scrollTop < down - 150 && caretRow() < far, `and Page Up back: ${down} ${panel.scrollTop} ${before}, ${caretRow()} ${far}`);
+  }
+
+  step = "a line inside an atom";
+  {
+    // The long link of the second chapter: enough text before it moves the break into it.
+    const source = MAIN.replace("Text druhe kapitoly", [LONG(20), "", LONG(21), "", LONG(22), "", "Text druhe kapitoly"].join("\n"));
+    let found = -1;
+    for (let extra = 0; extra < 7 && found < 0; extra++) {
+      await open(source.replace(LONG(20), LONG(20) + " " + prose("Vic", 12 * extra)));
+      await until(() => now()?.placed.sheets.length > 6, "The paper is drawn"); await settle(500);
+      found = now().placed.sheets.findIndex(s => now().flow.where[s.from].cut >= 0);
+    }
+    check(found > 0, "A sheet begins with a line inside a link: " + JSON.stringify(now().placed.sheets.map(s => [now().flow.where[s.from], now().flow.rows[s.from].first, lineText(s.from).slice(0, 20)])) + JSON.stringify(para("Text druhe")?.laid?.lines));
+    if (found > 0) {
+      const s = now().placed.sheets[found], link = [...blocks.querySelectorAll(".lab-raw,.pdf-atom,[data-id]")].find(e => e.textContent.startsWith("adresa je dlouha")) ?? para("Text druhe").dom;
+      const range = document.createRange(), tops = [], walk = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+      for (let n; n = walk.nextNode();) { range.selectNodeContents(n); for (const r of range.getClientRects()) if (r.width > 1) tops.push((r.top + r.height / 2 - page.getBoundingClientRect().top) / zoom()); }
+      check(tops.some(y => y < s.top - 60) && tops.some(y => near(y, now().placed.tops[s.from] + 10, 8)) && !tops.some(y => y > s.top - 60 && y < now().placed.tops[s.from] - 2), "Its lines stand on both sheets and none between: " + tops.map(y => y.toFixed(0)) + " / " + now().placed.tops[s.from]);
+      inPlace("inside an atom");
+      check(text().includes(LINK), "The text of the link is whole");
+    }
+    await open(MAIN); await until(() => now()?.placed.sheets.length > 6, "The paper is drawn again"); await settle(500);
+  }
+
+  step = "typing moves the sheets";
+  {
+    const k = divided(), row = now().placed.sheets[k].from, before = text(), later = now().placed.sheets.length;
+    await reveal(row);
+    const at = rowBox(row - 1), node = para("Odstavec").view;
+    await click(at.x, at.y);
+    // What is drawn in every frame has its cards where the sheets are.
+    let frames = 0, wrong = 0, run = true;
+    const tick = () => { if (!run) return; frames++; const n = now(), parts = look.lookParts(), top = page.getBoundingClientRect().top; if (n.flow.rows.some((r, i) => n.flow.where[i].at === "card" && !near((parts[n.flow.part[i]].card.getBoundingClientRect().top - top) / zoom(), n.placed.tops[i], 0.6))) wrong++; requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+    const first = lineText(row), scroll = panel.scrollTop;
+    for (const c of "slovo navic a jeste jedno dalsi a potom treti a ctvrte a pate a seste a sedme ") await input("Input.insertText", { text: c });
+    await settle(100); run = false;
+    check(frames > 5 && !wrong, `No frame is drawn with the text and the sheets apart: ${wrong} of ${frames}`);
+    check(panel.scrollTop === scroll, "The view does not move");
+    check(now().placed.sheets.some(s => lineText(s.from) !== first), "The sheet begins with another line");
+    check(node.hasFocus(), "The caret stays in the text");
+    inPlace("after typing");
+    for (let i = 0; i < 40 && text() !== before; i++) { await key("z", 2); await settle(20); }
+    await settle(500);
+    check(text() === before && now().placed.sheets.length === later, "Undo puts it back");
+    check(lineText(now().placed.sheets[k].from) === first, "and the sheet begins as before: " + lineText(now().placed.sheets[k].from) + " / " + first);
+    // A change above the view (here by the program, as a replace of all does) leaves what is read where it is.
+    const last = para("Posledni text");
+    last.dom.scrollIntoView({ block: "center" }); await settle(200);
+    const y = para("Posledni text").dom.getBoundingClientRect().top;
+    { const v = para("Odstaveca").view; v.dispatch(v.state.tr.insertText("vlozena slova ".repeat(40), 30)); } await settle(200);
+    check(near(para("Posledni text").dom.getBoundingClientRect().top, y, 2), "A change above the view does not move it: " + (para("Posledni text").dom.getBoundingClientRect().top - y));
+    { const v = para("Odstaveca").view; v.dispatch(v.state.tr.delete(30, 30 + 14 * 40)); } await settle(200);
+    inPlace("after a change above");
+  }
+
+  step = "a note is edited in its place";
+  {
+    const li = notes.children[0];
+    li.scrollIntoView({ block: "center" }); await settle(150);
+    const b = li.getBoundingClientRect(), hit = document.elementFromPoint(b.left + 60, b.top + b.height / 2);
+    check(li.contains(hit), "The note under the mouse is the one of the list: " + hit?.className);
+    // The mark in the text opens the note, as without the sheets.
+    const mark = blocks.querySelector("[data-text='Prvni poznamka na sve strane.']"), k = () => sheetOf(now().flow.notes.findIndex(Boolean)), height = () => now().placed.sheets[k()].notes;
+    mark.scrollIntoView({ block: "center" }); await settle(150);
+    const m = mark.getBoundingClientRect(), was = height(); await click(m.left + m.width / 2, m.top + m.height / 2); await settle(150);
+    const dialog = document.querySelector("dialog[open]"), field = dialog?.querySelector("textarea,input");
+    check(field?.value === "Prvni poznamka na sve strane.", "A click on the mark edits the note: " + field?.value);
+    if (field) {
+      const long = "Prvni poznamka je ted delsi nez jeden radek, takze pod carou zabere radky dva a text nad ni ma o radek mene mista nez mel.";
+      field.value = long; field.dispatchEvent(new Event("input", { bubbles: true }));
+      (dialog.querySelector("button[type=submit],.btn-primary") ?? [...dialog.querySelectorAll("button")].pop()).click(); await settle(400);
+      const now0 = notes.children[0].getBoundingClientRect(), paper = papers()[k()].getBoundingClientRect();
+      check(notes.children[0].textContent === long && text().includes(long), "The list and the source have the new text");
+      check(near(now0.height / zoom(), 24 * PX, 2) && height() < was - 5, "Its second line takes place on the sheet: " + now0.height / zoom() + ", " + (height() - was));
+      check(now0.bottom < paper.bottom && now0.top > paper.top, "and it stands on it");
+      inPlace("a longer note");
+      for (let i = 0; i < 5 && text() !== MAIN; i++) { await key("z", 2); await settle(200); }
+      check(text() === MAIN, "Undo of the note");
+    }
+  }
+
+  // ---------------------------------------------------------------- the PDF
+  /** Pages of a PDF with the lines of the page now, only that some of its pages begin `earlier` lines before. */
+  const pagesLike = earlier => {
+    const n = now(), body = 72.27 + 12, out = [[["Ukazkova prace", 400, 20], ["Autor prace: Jmeno Prijmeni", 460]], [["Tento list nahradte", 400, 16], ["originalem zadani.", 430, 16]], [["Prohlaseni", 160, 17], ["Prohlasuji, ze jsem praci vypracoval samostatne.", 200]]];
+    const starts = [], contents = look.lookParts().findIndex(p => p.made === "contents"), toc = sheetOf(n.flow.part.indexOf(contents));
+    n.placed.sheets.forEach((s, k) => { if (k > 2) starts.push(k > toc + 1 && n.flow.rows[s.from].kind === "line" && !n.flow.rows[s.from].forced ? s.from - earlier : s.from); });
+    starts.forEach((from, k) => {
+      const lines = [], to = starts[k + 1] ?? n.flow.rows.length;
+      if (k + 3 === toc) { out.push([["Obsah", 90, 17], ["1 Uvod 6", 130], ["1.1 Rovnice 8", 150], ["2 Metodika 9", 170], ["3 Zaver 11", 190], ["5", 760]]); return; }
+      const numbers = { Uvod: "1 ", Metodika: "2 ", Zaver: "3 ", Rovnice: "1.1 " };
+      for (let i = from; i < to; i++) { const t = lineText(i).split("\n").join(" "); if (t) lines.push([(numbers[t] ?? "") + t, body + (lines.length ? 14.5 * lines.length : 0), numbers[t] ? 17 : 12]); }
+      (n.flow.notes.slice(from, to).flat().filter(Boolean)).forEach((t, j) => lines.push([String(j + 1) + t, 700 + 12 * j, 10]));
+      lines.push([String(out.length + 1), 760]);
+      out.push(lines);
+    });
+    return { pages: out, first: starts.map(lineText) };
+  };
+  const compileNow = async () => { const seen = binary["build/main.pdf"]; document.querySelector("#btn-build,#btn-compile,[data-command=compile]")?.click(); await until(() => binary["build/main.pdf"] !== seen, "It is compiled"); await settle(900); };
+
+  step = "after a compile";
+  let plan = pagesLike(2);
+  {
+    compiled = pdfOf(plan.pages);
+    await compileNow();
+    await until(() => now()?.known.length > 3, "The pages of the PDF are found in the text");
+    await settle(300);
+    const n = now(), starts = n.placed.sheets.map(s => lineText(s.from));
+    const wanted = plan.first.filter(t => t && !t.startsWith("\n"));
+    check(wanted.every(t => starts.includes(t)), "Every page begins with the line of the PDF: " + wanted.filter(t => !starts.includes(t)).map(t => t.slice(0, 30)).join("|") + " <> " + starts.map(t => t.slice(0, 30)).join("|"));
+    check(n.total === plan.pages.length, `As many pages as the PDF: ${n.total}, ${plan.pages.length}`);
+    check(n.shown[sheetOf(chapter("Uvod"))].page === 6 && number(sheetOf(chapter("Uvod"))) === "6", "with its numbers");
+    inPlace("after a compile");
+    check(text() === MAIN, "The source did not change");
+  }
+
+  step = "pictures of the pages";
+  const made = kind => look.lookParts().find(p => p.made === kind).card;
+  {
+    panel.scrollTop = 0; await settle(700);
+    const title = made("title"), shots = [...title.querySelectorAll(".pdf-shot")], chip = title.querySelector(".lab-paper-chip");
+    check(title.classList.contains("pdf-pictured") && shots.length === 3, "The front pages are pictures: " + shots.length);
+    const canvas = shots[0]?.querySelector("canvas"), box = shots[0]?.getBoundingClientRect(), paper = papers()[0].getBoundingClientRect();
+    check(!!canvas && near(canvas.width, box.width * devicePixelRatio, 3), `sharp at this zoom: ${canvas?.width}, ${box?.width}`);
+    check(near(box.top, paper.top, 1.5) && near(box.width, paper.width, 1.5) && near(box.height, paper.height, 1.5), "exactly over their sheet");
+    check(!title.dataset.pdfNote, "A fresh picture has no note: " + title.dataset.pdfNote);
+    check(chip.getBoundingClientRect().width > 100 && getComputedStyle(chip).opacity === "0" && (chip.textContent + chip.getAttribute("aria-label")).includes("Titulní list"), "The card keeps its button and its name");
+    const drawnNow = () => page.querySelectorAll(".pdf-shot canvas").length;
+    check(drawnNow() >= 1 && drawnNow() < 4, "Only pictures near the view are drawn: " + drawnNow());
+    chip.focus(); check(getComputedStyle(title).outlineStyle === "solid", "Focus is seen"); chip.blur();
+    scale.value = "1.5"; scale.dispatchEvent(new Event("change")); await settle(900);
+    const big = title.querySelector(".pdf-shot canvas");
+    check(!!big && near(big.width, title.querySelector(".pdf-shot").getBoundingClientRect().width * devicePixelRatio, 3), "Another zoom draws them again: " + big?.width);
+    scale.value = "0.8"; scale.dispatchEvent(new Event("change")); await settle(500);
+    panel.scrollTop = panel.scrollHeight; await settle(500);
+    check(drawnNow() === 0, "Far from the view they are let go: " + drawnNow());
+    made("contents").scrollIntoView({ block: "start" }); await settle(700);
+    check(made("contents").querySelectorAll(".pdf-shot canvas").length === 1, "The contents are a picture too");
+    inPlace("with the pictures");
+  }
+
+  step = "the title page leads to its data";
+  {
+    panel.scrollTop = 0; await settle(300);
+    const b = made("title").getBoundingClientRect(), hit = document.elementFromPoint(b.left + b.width / 2, panel.getBoundingClientRect().bottom - 80);
+    check(hit?.closest(".lab-paper-details"), "The picture is a button of the card: " + hit?.className);
+    await click(b.left + b.width / 2, panel.getBoundingClientRect().bottom - 80); await settle(400);
+    const dialog = [...document.querySelectorAll("dialog[open],[role=dialog]")].find(d => d.getClientRects().length);
+    check(/Údaje práce/.test(dialog?.textContent ?? "") || /Údaje práce/.test(dialog?.getAttribute("aria-label") ?? ""), "It opens Údaje práce: " + dialog?.textContent.slice(0, 80));
+    dialog?.querySelector(".workspace-close")?.click(); await settle(200);
+    check(!document.querySelector("dialog[open]"), "It can be closed");
+    check(text() === MAIN, "and changes nothing by itself");
+  }
+
+  step = "an edit after the compile";
+  {
+    const k = now().placed.sheets.findIndex((s, i) => i > sheetOf(chapter("Uvod")) && now().flow.where[s.from].at === "line"), first = lineText(now().placed.sheets[k].from), known = now().known.length;
+    const last = para("Posledni text");
+    last.dom.scrollIntoView({ block: "center" }); await settle(200);
+    const at = last.view.coordsAtPos(last.pos + 4, 1);
+    await click(at.left, (at.top + at.bottom) / 2); await key("x"); await settle(300);
+    check(lineText(now().placed.sheets[k].from) === first && now().known.length === known, "A letter elsewhere leaves the pages of the PDF");
+    check(made("title").dataset.pdfNote?.includes("text je novější") && made("title").dataset.pdfNote.includes("▶ Kompilovat"), "The pictures say they are older: " + made("title").dataset.pdfNote);
+    check(made("title").querySelector(".lab-paper-chip").getAttribute("aria-description")?.startsWith(made("title").dataset.pdfNote), "to a screen reader too");
+    await key("z", 2); await settle(300);
+    // More lines in front of the break: the pages below are counted again, up to the next chapter.
+    const up = para("Odstavecb"), zaver = now().shown[sheetOf(chapter("Zaver"))].page;
+    up.view.dispatch(up.view.state.tr.insertText("vlozena slova ".repeat(30), up.pos + 20)); await settle(300);
+    check(now().placed.sheets[sheetOf(chapter("Metodika"))].from === chapter("Metodika"), "The next chapter still begins its page");
+    check(now().shown[sheetOf(chapter("Zaver"))].page >= zaver, "and the numbers go on");
+    inPlace("after an edit");
+    { const p = para("Odstavecb"); p.view.dispatch(p.view.state.tr.delete(p.pos + 20, p.pos + 20 + 14 * 30)); } await settle(300);
+    check(text() === MAIN && lineText(now().placed.sheets[k].from) === first, "The text as it was compiled has the pages of the PDF again");
+  }
+
+  step = "dark theme";
+  {
+    const themes = await import("/src/themes.ts"), theme = id => themes.applyTheme(themes.BUILT_IN.find(t => t.id === id));
+    theme("tul-dark"); await settle(300);
+    panel.scrollTop = 0; await settle(700);
+    const canvas = made("title").querySelector("canvas.pdf-shot-page"), bright = parseInt(getComputedStyle(papers()[0]).backgroundColor.match(/[\d.]+/)[0], 10);
+    check(!!canvas && getComputedStyle(canvas).filter.includes("invert"), "Pictures are turned to the dark as in the preview: " + (canvas && getComputedStyle(canvas).filter));
+    const px = canvas?.getContext("2d").getImageData(4, 4, 1, 1).data;
+    check(px?.[3] === 0, "and have no white paper of their own");
+    check(bright < 90 || getComputedStyle(papers()[0]).backgroundColor.startsWith("ok"), "The sheet is dark: " + getComputedStyle(papers()[0]).backgroundColor);
+    theme("tul-light"); await settle(300);
+  }
+
+  step = "marks stay at their words";
+  {
+    const last = para("Posledni text");
+    last.dom.scrollIntoView({ block: "center" }); await settle(400);
+    await until(() => [...CSS.highlights.entries()].some(([name, h]) => /spell/.test(name) && h.size), "Spelling marks a word");
+    const mark = [...CSS.highlights.entries()].filter(([name]) => /spell/.test(name)).flatMap(([, h]) => [...h])[0];
+    check(mark && near(mark.getBoundingClientRect().top, para("Posledni text").dom.getBoundingClientRect().top, 12), "on its line");
+    const field = $("word-find");
+    field.value = "ctvrte neni"; field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.value = "Po konci"; field.dispatchEvent(new Event("input", { bubbles: true })); $("word-find-next").click(); await settle(400);
+    const found = [...CSS.highlights.get("lab-find") ?? []][0]?.getBoundingClientRect(), view = panel.getBoundingClientRect();
+    check(found && found.top > view.top && found.bottom < view.bottom && near(found.top, para("Po konci").dom.getBoundingClientRect().top, 12), "Find goes to the word on its sheet");
+    field.value = ""; field.dispatchEvent(new Event("input", { bubbles: true }));
+    const entry = [...document.querySelectorAll("#outline-panel *")].filter(e => !e.childElementCount || e.matches("button")).find(e => e.textContent.trim().endsWith("Metodika"));
+    check(!!entry, "The outline lists the chapter");
+    if (entry) { panel.scrollTop = 0; entry.click(); await settle(500); const h = [...blocks.querySelectorAll("h1")].find(x => x.textContent === "Metodika").getBoundingClientRect(); check(h.top > view.top - 5 && h.top < view.bottom, "The outline goes to the chapter: " + h.top); }
+  }
+
+  step = "tools of a table";
+  {
+    const card = blocks.querySelector(".lab-table").closest(".lab-object"), cell = card.querySelector("td");
+    cell.scrollIntoView({ block: "center" }); await settle(200);
+    const c = cell.getBoundingClientRect(); await click(c.left + c.width / 2, c.top + c.height / 2); await settle(400);
+    const tools = card.querySelector(".lab-obj-tools").getBoundingClientRect(), box = card.getBoundingClientRect();
+    check(tools.width > 20 && near(tools.top, box.bottom, 8) && tools.left > page.getBoundingClientRect().left, "The tools stand under their table: " + (tools.top - box.bottom));
+    check(card.contains(document.activeElement), "and the cell is edited");
+    document.activeElement.blur(); inPlace("a table in use");
+  }
+
+  step = "a paper compiled before";
+  {
+    binary["build/main.pdf"] = compiled;
+    await open(MAIN);
+    await until(() => now()?.known.length > 3, "The PDF on the disk is read when the paper is opened");
+    await settle(400);
+    const starts = now().placed.sheets.map(s => lineText(s.from));
+    check(plan.first.filter(t => t && !t.startsWith("\n")).every(t => starts.includes(t)), "and its pages are shown");
+    check(made("title").classList.contains("pdf-pictured") && !made("title").dataset.pdfNote, "with the pictures");
+    // The same PDF for a text written since then.
+    await open(MAIN.replace(/Odstavec[c-h][^\n]*/g, m => prose("Jiny", 60 + m.length % 7)));
+    await until(() => made("title").classList.contains("pdf-pictured"), "A PDF of an older text"); await settle(300);
+    check(made("title").dataset.pdfNote?.includes("text je novější"), "is told apart by its text: " + made("title").dataset.pdfNote);
+    inPlace("an older PDF");
+    // Protected parts show words the PDF has not: they say nothing about its age.
+    await open(MAIN.replace("\\section{Rovnice}", () => ["{neni.png}", "[width=2cm]{neni.png}", "[scale=2]{jiny.png}"].map(p => "\\includegraphics[angle=90]" + p + "\n\n").join("").replace(/\]\[/g, ",") + "\\section{Rovnice}"));
+    await until(() => made("title").classList.contains("pdf-pictured"), "The same text with protected parts"); await settle(300);
+    check([...blocks.querySelectorAll(".lab-paper-chip")].filter(c => c.textContent.includes(".png")).length === 3, "Three protected pictures");
+    check(!made("title").dataset.pdfNote, "is not older for them: " + made("title").dataset.pdfNote);
+    binary = {}; await open(MAIN); await until(() => now()?.placed.sheets.length > 6, "Another paper without a PDF"); await settle(400);
+    check(!now().known.length && !page.querySelector(".pdf-shot"), "has nothing of the last one");
+  }
+
+  // ---------------------------------------------------------------- found by the tests of WORD-WYSIWYG-001
+  const area = () => panel.getBoundingClientRect(), focused = () => look.lookParts().find(p => p.view?.hasFocus())?.view, caretY = () => { const v = focused(); return v ? v.coordsAtPos(v.state.selection.head).top : NaN; };
+  const put = async (view, pos, y) => { view.dispatch(view.state.tr.setSelection(view.state.selection.constructor.near(view.state.doc.resolve(pos)))); view.focus(); panel.scrollTop += view.coordsAtPos(pos).top - (y ?? area().top + area().height * 0.6); await settle(120); };
+  const textStart = row => { const n = now(); return n.flow.base[row] + n.flow.where[row].pos; }, viewOf = row => look.lookParts()[now().flow.part[row]].view;
+  const back = async was => { for (let i = 0; i < 40 && text() !== was; i++) { await key("z", 2); await settle(20); } check(text() === was, "Undo puts the text back"); };
+  const remarks = () => papers().map(p => p.querySelector(".pdf-sheet-remark")?.dataset.text ?? "");
+
+  step = "words and lines at the border of two sheets";
+  for (let k = divided(), n = 0; k > 0 && n < 2; k = divided(k), n++) {
+    const row = now().placed.sheets[k].from, view = viewOf(row), at = textStart(row), words = view.state.doc.textBetween(at, at + 60), before = text();
+    await put(view, at + words.indexOf(" ", 9) + 1); await key("ArrowLeft", 10, 3);
+    const taken = view.state.selection;
+    check(!taken.empty && taken.to - taken.from < 45, `Ctrl+Shift+Left takes three words, not a page: ${taken.to - taken.from}`);
+    await put(view, at); await key("ArrowRight", 2);
+    check(view.state.selection.head - at >= words.indexOf(" "), `Ctrl+Right goes over the whole first word: ${view.state.selection.head - at}, „${words.slice(0, 12)}“`);
+    await put(view, at + 5); await key("Home"); await key("Home");
+    check(view.state.selection.head === at, `Home, and Home again, is the start of the line: ${view.state.selection.head - at}`);
+    await key("End", 8);
+    check(view.state.selection.to - view.state.selection.from > 40, "Shift+End takes the line: " + (view.state.selection.to - view.state.selection.from));
+    await put(view, at); await key("Delete", 2); await settle(150);
+    check(text().length <= before.length - words.indexOf(" "), `Ctrl+Delete takes the whole word: ${before.length - text().length}`);
+    inPlace("without the first word"); await back(before); await settle(200);
+  }
+
+  step = "a press beside the paper";
+  {
+    const p = para("Odstavecc"), at = p.pos + 40;
+    await put(p.view, at);
+    const box = page.getBoundingClientRect(), desk = { x: (area().left + box.left) / 2, y: area().bottom - 120 }, ribbon = [...document.querySelectorAll("#word-toolbar .rb-label")].find(e => e.getClientRects().length)?.getBoundingClientRect();
+    check(box.left - area().left > 8 && !page.contains(document.elementFromPoint(desk.x, desk.y)), "There is a desk beside the paper");
+    await click(desk.x, desk.y);
+    check(p.view.state.selection.head === at && [undefined, p.view].includes(focused()), "The desk does not move the caret: " + p.view.state.selection.head);
+    await put(p.view, at); panel.scrollTop += 700; await settle(150);
+    await mouse("mousePressed", desk.x, desk.y); await mouse("mouseReleased", desk.x, desk.y); await settle();
+    check(p.view.state.selection.head === at && [undefined, p.view].includes(focused()), "nor when its text was scrolled away");
+    check(!!ribbon, "The ribbon names its groups");
+    if (ribbon) { await put(p.view, at); await click(ribbon.left + ribbon.width / 2, ribbon.top + ribbon.height / 2); check(p.view.state.selection.head === at && [undefined, p.view].includes(focused()), "nor does the ribbon: " + p.view.state.selection.head); }
+  }
+
+  step = "empty lines at the foot of a sheet";
+  {
+    // The paragraph above the divided one gets lines of the author until they are over the border.
+    const before = text(), row = now().placed.sheets[divided()].from, above = now().flow.entries[now().flow.entryOf[row] - 1], start = above.text.slice(0, 9), up = para(start), own = () => now().flow.entries.find(e => e.text.startsWith(start)), was = above.starts.length;
+    await put(up.view, up.pos + 1 + up.node.content.size);
+    let over = 0;
+    for (let i = 0; i < 30 && over < 4; i++) {
+      await key("Enter", 8); await settle(60);
+      const lowest = Math.min(...now().flow.rows.map(r => r.tall));
+      check(lowest > 5, `No line has a negative height after ${i + 1} line ends: ${lowest.toFixed(1)}`);
+      const e = own(), border = now().placed.sheets.find(s => s.from > e.row + was && s.from < e.row + e.starts.length);
+      if (border) over = e.row + e.starts.length - border.from;
+      if (lowest < 5) break;
+    }
+    check(over >= 4, "Empty lines stand on both sheets: " + over);
+    await settle(300); inPlace("empty lines over the border");
+    await back(before); await settle(300); inPlace("without them");
+  }
+
+  step = "composed letters that add a line";
+  {
+    const p = para("Odstavecd"), before = text(), lines = now().placed.tops.length;
+    await put(p.view, p.pos + 60);
+    await input("Input.imeSetComposition", { text: "skladana slova ".repeat(8), selectionStart: 5, selectionEnd: 5 }); await settle(80);
+    await input("Input.insertText", { text: "skladana slova ".repeat(8) }); await settle(400);
+    check(now().placed.tops.length > lines, "The paragraph has more lines: " + (now().placed.tops.length - lines));
+    inPlace("after a composition");
+    await back(before); await settle(200);
+  }
+
+  step = "the caret stays in view";
+  {
+    const k = divided(), row = now().placed.sheets[k].from, before = text(), view = viewOf(row);
+    await put(view, textStart(row) - 6, area().bottom - 45);
+    await key("Enter"); await settle(150);
+    check(caretY() > area().top && caretY() < area().bottom, `behind an Enter at the foot of a sheet: ${caretY().toFixed(0)}, ${area().bottom.toFixed(0)}`);
+    await back(before); await settle(200);
+  }
+
+  const wide = plan.pages.slice(), tocAt = wide.findIndex(p => p[0][0] === "Obsah");
+  wide.splice(tocAt + 1, 0, ...[0, 1].map(i => [...Array.from({ length: 6 }, (_, j) => [`3.${6 * i + j + 1} ${prose("Oddil", 2)} 1${i + 1}`, 90 + 20 * j]), [String(tocAt + 2 + i), 760]]));
+  step = "the first compile leaves the reader where he is";
+  {
+    const p = para("Odstavece"); await put(p.view, p.pos + 3, area().top + 420);
+    const y = caretY(), sheet = now().placed.sheets.length; compiled = pdfOf(wide); await compileNow(); await until(() => now()?.known.length > 3, "The PDF is read"); await settle(300);
+    check(now().placed.sheets.length === sheet + 2, "Two pages more above him: " + (now().placed.sheets.length - sheet) + " " + JSON.stringify([...now().pictures].map(([k, p]) => [k, p.first, p.count])) + now().shown.map(s => s.page));
+    check(near(para("Odstavece").view.coordsAtPos(para("Odstavece").pos + 3).top, y, 3), `The line with the caret stays: ${y.toFixed(0)}, ${para("Odstavece").view.coordsAtPos(para("Odstavece").pos + 3).top.toFixed(0)}`);
+    check(now().shown[sheetOf(chapter("Uvod"))].page === 8, "The numbers are those of the PDF: " + now().shown[sheetOf(chapter("Uvod"))].page);
+  }
+
+  step = "a chapter that is none any more";
+  {
+    const before = text(), p = para("Metodika");
+    check(now().placed.sheets.some(s => s.from === chapter("Metodika")), "It opens a sheet");
+    await put(p.view, p.pos + 2);
+    document.querySelector('#word-toolbar [data-style="2"]').click(); await settle(600);
+    check(!now().placed.sheets.some(s => s.from === chapter("Metodika")), "A section goes on under the text above it");
+    inPlace("a lower heading"); focused() ?? para("Metodika").view.focus(); await back(before); await settle(300);
+    check(now().placed.sheets.some(s => s.from === chapter("Metodika")), "and the chapter opens its sheet again");
+  }
+
+  step = "names in the margin, a quotation";
+  {
+    binary = {}; await open(MAIN.replace("\\section{Rovnice}", () => "\\vspace{5mm}\n\\begin{center}\nText na stred.\n\\end{center}\n\n\\section{Rovnice}").replace("\\newpage\n", () => "\\newpage\n\n\\begin{quotation}\nCitat na nove strane.\n\nDruhy odstavec citatu.\n\\end{quotation}\n"));
+    await until(() => para("Citat na nove"), "The paper is drawn"); await settle(500);
+    const top = page.getBoundingClientRect().top, names = [...blocks.querySelectorAll(":is(.lab-paper-title:not(.pdf-front),.pdf-hang)>.lab-paper-chip")].map(c => ({ text: c.textContent, box: c.getBoundingClientRect() })), of = word => names.find(n => n.text.includes(word))?.box;
+    check(of("Mezera") && of("Na střed") && names.every((n, i) => !i || n.box.top > names[i - 1].box.bottom - 1), "No name lies over another: " + names.map(n => n.text.slice(0, 12) + " " + ((n.box.top - top) / zoom()).toFixed(0)).join("|"));
+    const first = para("Citat na nove").dom, second = para("Druhy odstavec").dom, sheet = papers()[sheetOf(chapter("Citat na nove strane."))].getBoundingClientRect();
+    check(of("Citát") && of("Citát").top > sheet.top && near(of("Citát").top, first.getBoundingClientRect().top, 4), "A quotation has its name on the sheet where it begins: " + of("Citát")?.top + ", " + sheet.top);
+    check(near((second.getBoundingClientRect().top - first.getBoundingClientRect().top) / zoom(), 14.5 * PX, 0.6) && near(parseFloat(getComputedStyle(second).textIndent), 18 * PX, 0.1), "No space between its paragraphs, only the indent: " + (second.getBoundingClientRect().top - first.getBoundingClientRect().top) / zoom() + ", " + getComputedStyle(second).textIndent);
+    inPlace("a quotation");
+  }
+
+  step = "a page that ends around a formula of a list item";
+  {
+    // One line more above the list each time: the page ends above the item, inside it, under the formula, behind it.
+    const seen = new Set(), LIST = "\\begin{itemize}\n  \\item Polozka se vzorcem.\n  \\[ a = b \\]\n  Text pod vzorcem.\n  \\item Posledni polozka.\n\\end{itemize}\n";
+    for (let fill = 33; fill <= 42; fill++) {
+      binary = {}; await open(MAIN.replace("\\section{Rovnice}", () => "\\chapter{Seznam}\n" + Array.from({ length: fill }, (_, i) => `Radek ${i + 1}.\n\n`).join("") + LIST + "\\section{Rovnice}"));
+      await until(() => blocks.querySelector(".pdf-display .katex"), "The formula is drawn"); await document.fonts.ready; await settle(300);
+      const f = blocks.querySelector(".pdf-display").getBoundingClientRect(), item = para("Polozka se vzorcem").dom.getBoundingClientRect(), last = para("Posledni polozka").dom.getBoundingClientRect(), sheet = y => papers().findIndex(p => y > p.getBoundingClientRect().top && y < p.getBoundingClientRect().bottom);
+      const under = (() => { const r = document.createRange(); r.selectNodeContents(blocks.querySelector(".pdf-display").nextSibling); return r.getBoundingClientRect(); })();
+      const on = [item.top + 5, (f.top + f.bottom) / 2, (under.top + under.bottom) / 2, (last.top + last.bottom) / 2].map(sheet);
+      check(on[0] === on[1] && on[0] >= 0 && on[1] <= on[2] && on[2] <= on[3], `No page ends above the formula (${fill} lines above): ${on}`);
+      seen.add(on.map(n => n - on[0]).join()); inPlace(`a formula in an item, ${fill} lines above`);
+    }
+    check(seen.has("0,0,0,0") && seen.has("0,0,1,1"), "Pages ended under the formula too: " + [...seen].join(" | "));
+  }
+
+  step = "a PDF from an earlier day";
+  {
+    const opens = async (source, fresh) => { binary["build/main.pdf"] = compiled; await open(source); await until(() => now()?.known.length > 2 && made("title").classList.contains("pdf-pictured"), "The PDF on the disk is shown"); await settle(300); const note = made("title").dataset.pdfNote ?? ""; check(fresh ? !note : note.includes("text je novější"), (fresh ? "Nothing is older" : "It says that the text is newer") + ": " + note); };
+    await opens(MAIN, true);
+    check($("ws-pdf-state")?.textContent === "PDF z\u00a0dřívějška", "The status bar knows of it: " + $("ws-pdf-state")?.textContent);
+    { const p = para("Odstavecc"); await put(p.view, p.pos + 30); await key("x"); await settle(300); }
+    check(made("contents").dataset.pdfNote?.includes("text je novější"), "What is typed from now on is newer: " + made("contents").dataset.pdfNote);
+    await opens(MAIN.replace("\\chapter{Metodika}", "\\chapter{Metodika a cile}"), false);
+    await opens(MAIN.replace("{Ukazkova prace}", "{Docela novy nazev}"), false);
+    await opens(MAIN.replace("Jmeno Prijmeni", "Karolina Novackova"), false);
+  }
+
+  step = "several commands under each other";
+  {
+    binary = {}; await open(MAIN.replace("\\tableofcontents\n", "\\tableofcontents\n\\listoffigures\n\\listoftables\n")); await until(() => now()?.placed.sheets.length > 6, "The paper is drawn"); await settle(400);
+    check(made("contents").dataset.pdfNote === "Obsah, seznam obrázků a\u00a0seznam tabulek (strany 5–7) se tu ukážou po ▶ Kompilovat.", "One sheet names all three: " + made("contents").dataset.pdfNote);
+    check(made("title").dataset.pdfNote === "Titulní strana, zadání a\u00a0prohlášení (strany 1–3) se tu ukážou po ▶ Kompilovat.", "and the first one why the next is the fourth page: " + made("title").dataset.pdfNote);
+    check(now().shown[sheetOf(chapter("Uvod"))].page === 8, "They are counted: " + now().shown[sheetOf(chapter("Uvod"))].page);
+    const lists = plan.pages.slice(); lists.splice(tocAt + 1, 0, [["Seznam obrazku", 90, 17], ["1.1 Prvni obrazek 6", 130], [String(tocAt + 2), 760]], [["Seznam tabulek", 90, 17], ["2.1 Stejny popisek 9", 130], [String(tocAt + 3), 760]]);
+    compiled = pdfOf(lists); await compileNow(); await until(() => now()?.known.length > 3, "The PDF is read"); await settle(300);
+    check(made("contents").querySelectorAll(".pdf-shot").length === 3, "Three pictures in the one card: " + made("contents").querySelectorAll(".pdf-shot").length);
+    check(now().total === lists.length && now().shown[sheetOf(chapter("Uvod"))].page === 8 && now().shown[sheetOf(chapter("Zaver"))].page === lists.length, "Every number is the one of the PDF: " + now().shown.map(s => s.page));
+    inPlace("several pictures in one card");
+  }
+
+  step = "long contents before a compile";
+  {
+    binary = {};
+    const many = Array.from({ length: 42 }, (_, i) => "\\section{" + (i % 3 ? "Kratky nadpis" : prose("Dlouhy nadpis", 9).slice(0, -1)) + " " + String.fromCharCode(97 + i % 26) + "}\nText oddilu.\n").join("\n");
+    await open(MAIN.replace("\\section{Rovnice}", () => many + "\n\\section{Rovnice}")); await until(() => now()?.placed.sheets.length > 8, "The paper is drawn"); await settle(400);
+    const toc = made("contents"), at = sheetOf(now().flow.part.indexOf(look.lookParts().findIndex(p => p.made === "contents")));
+    check(toc.dataset.pdfNote === "Obsah (strany 5–6) se tu ukáže po ▶ Kompilovat." && toc.querySelector(".pdf-blank")?.dataset.text === "Obsah, 2. strana: ukáže se po ▶ Kompilovat.", "The contents are counted by their lines: " + toc.dataset.pdfNote);
+    check(now().shown[at].number === "5" && now().shown[at + 1].number === "6" && number(at + 1) === "6" && now().shown[sheetOf(chapter("Uvod"))].page === 7, "and their pages have numbers: " + now().shown.slice(at, at + 3).map(s => s.number));
+    inPlace("long contents");
+  }
+
+  step = "a block the page can not set, as the last PDF has it";
+  {
+    binary = {};
+    const code = "\\begin{verbatim}\nfor kus in range(3):\n    print(kus)\n\\end{verbatim}", paper = MAIN.replace("\\section{Rovnice}", () => "Radek nad ukazkou kodu.\n\n" + code + "\n\nRadek pod ukazkou kodu.\n\n\\section{Rovnice}");
+    await open(paper); await until(() => now()?.placed.sheets.length > 6, "The paper is drawn"); await settle(400);
+    const card = () => look.lookParts().find(p => p.source?.includes("range(3)")).card;
+    check(!card().classList.contains("pdf-pictured") && getComputedStyle(card().querySelector(".lab-paper-chip")).opacity === "1", "Before a compile it is the grey box");
+    const withCode = strange => { const p = pagesLike(0).pages.map(lines => { const at = lines.findIndex(l => l[0].startsWith("Radek nad ukazkou")); if (at < 0) return lines; const y = lines[at][1]; return [...lines.slice(0, at + 1), ["for kus in range(3):", y + 20], [strange ?? "print(kus)", y + 34], ...lines.slice(at + 1).filter(l => !/range/.test(l[0])).map(([t, , size], i) => [t, y + 60 + 14.5 * i, size])]; }); return pdfOf(p); };
+    compiled = withCode("cizi radek"); await compileNow(); await until(() => now()?.known.length > 3, "The PDF is read"); await settle(300);
+    check(!card().classList.contains("pdf-pictured"), "A line the block has not in its source: it stays the grey box");
+    compiled = withCode(); await compileNow(); await until(() => card().querySelector(".pdf-shot"), "It is a strip of the PDF"); await settle(300);
+    const shot = card().querySelector(".pdf-shot"), chip = card().querySelector(".lab-paper-chip");
+    check(card().classList.contains("pdf-block") && getComputedStyle(chip).opacity === "0" && chip.tabIndex === 0 && !card().dataset.pdfNote, "Its button is there unseen, without a note: " + card().dataset.pdfNote);
+    const tall = shot.getBoundingClientRect().height / zoom() / PX, above = para("Radek nad ukazkou").dom.getBoundingClientRect(), under = para("Radek pod ukazkou").dom.getBoundingClientRect();
+    check(near(tall, 60 * 72.27 / 72 - 10, 8) && near((under.top - above.top) / zoom() / PX, 60 * 72.27 / 72, 1.5), `The texts around it are as far as in the PDF: ${tall.toFixed(1)}, ${((under.top - above.top) / zoom() / PX).toFixed(1)}`);
+    inPlace("a strip in the text");
+    { const p = para("Odstavecc"); await put(p.view, p.pos + 30); await key("x"); await settle(300); }
+    check(card().dataset.pdfNote === "Tato část je z posledního PDF, text je novější. Obnoví se po ▶ Kompilovat." && getComputedStyle(card(), "::after").position === "absolute", "Something was typed: a quiet note in the margin: " + card().dataset.pdfNote);
+    await key("z", 2); await settle(300);
+    check(text() === paper, "The source did not change");
+  }
+
+  step = "\\medskip and \\bigskip give at the end of a page";
+  {
+    // The first lines of the pages are those of the PDF of the same text: with spaces that do not give every page would hold one line less.
+    binary = {};
+    await open(MAIN.replace(/\\chapter\{Uvod\}[^]*\\end\{document\}/u, () => "\\chapter{Mezery}\n\n" + Array.from({ length: 60 }, (_, k) => "\\bigskip Odstavec cislo " + (k + 1) + ".").join("\n\n") + "\n\n\\chapter{Mensi mezery}\n\n" + Array.from({ length: 70 }, (_, k) => "Radek cislo " + (k + 1) + ". \\medskip").join("\n\n") + "\n\\end{document}\n"));
+    await until(() => para("Radek cislo 70")?.laid && now()?.placed.sheets.length > 5, "The paper has its sheets"); await settle(500);
+    const opens = now().placed.sheets.map(s => lineText(s.from)).filter(t => /cislo/.test(t)).map(t => /\d+/.exec(t)[0]);
+    check(opens.join() === "21,46,27,59", "The pages start with the lines of the PDF, 21, 46, 27 and 59: " + opens);
+  }
+
+  step = "notes have the lines they were planned with";
+  {
+    binary = {};
+    const many = Array.from({ length: 26 }, (_, i) => prose("Vetaq" + String.fromCharCode(97 + i), 24) + "\\footnote{" + prose("Poznamka", 7 + i) + "}").join("\n\n");
+    await open(MAIN.replace("\\section{Rovnice}", many + "\n\n\\section{Rovnice}")); await until(() => notes.children.length === 28, "Many notes"); await settle(500);
+    const items = [...notes.children], bad = items.filter(li => !near(li.getBoundingClientRect().height / zoom(), look.noteLines(look.listedNote?.(li) ?? li.textContent) * 12 * PX, 1.5)), over = items.filter((li, i) => i && li.getBoundingClientRect().top < items[i - 1].getBoundingClientRect().bottom - 2);
+    check(!bad.length && !over.length, `As many lines as planned, none over another: ${bad.length} and ${over.length} of ${items.length}`);
+    check(items.every((li, i) => li.textContent === [...blocks.querySelectorAll("sup.lab-fn")][i].dataset.text), "Their texts are whole");
+    const kept = items[3].firstChild, p = para("Vetaqa"); await put(p.view, p.pos + 9); await key("x"); await settle(200);
+    check(notes.children[3].firstChild === kept, "Typing elsewhere does not draw them again");
+    await key("z", 2); await settle(100);
+  }
+
+  step = "what does not fit on a page says so";
+  {
+    const long = Array.from({ length: 6 }, (_, i) => prose("Abstrakt" + String.fromCharCode(97 + i), 88)).join("\n\n");
+    const rows = Array.from({ length: 60 }, (_, i) => `Otazka ${i} & ano \\\\`).join("\n"), tall = Array.from({ length: 34 }, (_, i) => `Radek ${i} & ne \\\\`).join("\n");
+    await open(MAIN.replace("Text abstraktu.", long).replace("\\begin{acknowledgement}", "\\begin{abstractEN}\n" + long.replaceAll("Abstrakt", "Abstract") + "\n\\end{abstractEN}\n\n\\begin{acknowledgement}").replace("\\chapter{Zaver}", "\\begin{longtable}{ll}\n\\caption{Dlouha tabulka}\\\\\n\\hline\n" + rows + "\n\\end{longtable}\n\n\\chapter{Obrazky}\n\n" + LONG(23) + "\n\n" + LONG(24) + "\n\n\\begin{table}[ht]\n\\caption{Vysoka tabulka}\n\\begin{tabular}{ll}\n" + tall + "\n\\end{tabular}\n\\end{table}\n\n\\chapter{Zaver}"));
+    await until(() => now()?.placed.sheets.length > 8, "The paper is drawn"); await settle(500);
+    const n = now(), first = chapter("Ukazkova prace Abstrakt"), sheet = sheetOf(first), end = n.flow.entries.find(e => e.text.startsWith("Abstraktf"));
+    check(n.placed.sheets[sheet].to >= end.row + end.starts.length, "The abstract is one box on one page");
+    check(remarks()[sheet].includes("nevytiskne") && remarks()[sheet].includes("Zkraťte"), "and says what the PDF will cut off: " + remarks()[sheet]);
+    check(paragraphs().filter(p => p.node.textContent.startsWith("Abstrakt")).every(p => near(p.dom.getBoundingClientRect().height / zoom(), p.laid.lines.length * 14.5 * PX, 1.5)), "Its paragraphs have all their lines: " + paragraphs().filter(p => p.node.textContent.startsWith("Abstrakt")).map(p => (p.dom.getBoundingClientRect().height / zoom() / 14.5 / PX).toFixed(1) + "/" + p.laid.lines.length));
+    const card = [...blocks.querySelectorAll(".lab-object")].find(c => c.textContent.includes("Dlouha tabulka")), cap = card.querySelector(".lab-cap").getBoundingClientRect(), grid = card.querySelector("table").getBoundingClientRect();
+    check(cap.top < grid.top, `The caption of a longtable stands above it: ${cap.top - grid.top}`);
+    check(!!card.querySelector(".pdf-split") && !remarks().some(t => t.includes("dlouhá tabulka pokračuje")), "It is divided as in the PDF, so no sheet has to say it: " + remarks().join("|"));
+    // Nothing but a chapter follows the high table, so in the PDF the foot above it is empty as well.
+    check(!remarks().some(t => t.startsWith("Obrázek nebo tabulka se sem už nevejde")), "No text is promised where none follows: " + remarks().join("|"));
+    check([...layer().querySelectorAll(".pdf-sheet-end")].every(e => { const s = getComputedStyle(e, "::before"), sheet = e.parentElement, bottom = e.offsetTop - parseFloat(s.bottom); return s.position === "absolute" && bottom <= sheet.offsetHeight && bottom - parseFloat(s.height) > 0; }), "The words at a line stand on the sheet");
+    check(!page.innerText.includes("nevytiskne") && layer().getAttribute("aria-hidden") === "true", "These words are only drawn");
+    inPlace("too long");
+    // In the PDF the key words stand alone between the two abstracts: that page is empty there too and needs no word.
+    compiled = pdfOf(pagesLike(0).pages); await compileNow(); await until(() => now()?.known.length > 3, "The PDF is read"); await settle(300);
+    const words = now().flow.entries.find(e => e.text.includes("vzorek, tryska")), alone = sheetOf(words.row);
+    check(alone === sheetOf(chapter("Ukazkova prace Abstrakt")) + 1 && !remarks()[alone], "The key words between two long abstracts: " + remarks()[alone]);
+    inPlace("too long, compiled");
+    // TeX leaves an empty page before an abstract higher than a page. The title pages of the last PDF have it already, so it is not counted once more.
+    binary = {}; await open(MAIN.replace("Text abstraktu.", long)); await until(() => now()?.placed.sheets.length > 7, "Only the Czech abstract is long"); await settle(500);
+    { const k = () => sheetOf(chapter("Ukazkova prace Abstrakt")), own = pagesLike(0).pages, before = now().total; own.splice(3, 0, [["4", 760]]); compiled = pdfOf(own); await compileNow(); await until(() => now()?.known.length > 3, "Its PDF is read"); await settle(400);
+      const n = now(); check(n.total === own.length && n.shown[k()].page === 5 && n.shown[sheetOf(chapter("Zaver"))].page === own.length, "The numbers are those of the PDF: " + [n.total, own.length, n.shown[k()].page, n.shown[sheetOf(chapter("Zaver"))].page]);
+      check(before === own.length, "and were so before the compile: " + before); inPlace("an empty page before the abstract"); }
+    binary = {}; await open(MAIN); await until(() => now()?.placed.sheets.length > 6, "MAIN again"); await settle(300);
+  }
+
+  /** The sheet a part of the page stands on whole, -1 = on none. */
+  const round = n => Math.round(n * 10) / 10;
+  const paperOf = el => { const r = el.getBoundingClientRect(); return papers().findIndex(p => { const b = p.getBoundingClientRect(); return r.top >= b.top && r.bottom <= b.bottom && r.height > 0; }); };
+  const HEAD = MAIN.slice(0, MAIN.indexOf("\\chapter{Uvod}")), order = () => [...blocks.children].map(c => c.dataset.index ?? c.textContent.slice(0, 12)).join("|");
+  // The texts under these two steps are the ones they were without them.
+  const words = seed;
+  step = "a table where the PDF has it";
+  {
+    const FLOAT = HEAD + ["\\chapter{Uvod}", "", LONG(0), "", LONG(1), "", "\\begin{table}[tbp]", "\\caption{$k_{max}$ Posunuta tabulka $x^2$}", "\\begin{tabular}{ll}", "Leva & Prava \\\\", "Dole & Nahore \\\\", "\\end{tabular}", "\\end{table}", "", ...Array.from({ length: 6 }, (_, i) => [LONG(i + 2), ""]).flat(), "\\chapter{Zaver}", "", "Posledni text prace.", "", "\\end{document}", ""].join("\n");
+    binary = {}; await open(FLOAT); await until(() => now()?.placed.sheets.length > 5, "The paper is drawn"); await settle(500);
+    const card = () => [...blocks.querySelectorAll(".lab-object")].find(c => c.textContent.includes("Posunuta tabulka")), cards = () => [...blocks.children], row = () => now().flow.part.findIndex(p => look.lookParts()[p].card === card());
+    // Without a PDF [tbp] goes to the top of the page it was met on, as LaTeX does it.
+    let n = now(), top = sheetOf(n.placed.at[chapter("Uvod")]);
+    check(n.placed.away.get(row()) === "bottom" || n.placed.away.get(row()) === "top", "Before a compile LaTeX's own rules place it: " + n.placed.away.get(row()));
+    check(paperOf(card()) === top, `on the page of the text above it: ${paperOf(card())}, ${top}`);
+    check(cards().indexOf(card()) > 0 && cards()[cards().indexOf(card()) - 1].textContent.includes("Odstavecb") && cards()[cards().indexOf(card()) + 1].textContent.includes("Odstavecc"), "In the document it stays between its texts");
+    check([...page.querySelectorAll(".pdf-moved")].some(m => m.dataset.text.includes("bude v")), "A quiet mark says it: " + [...page.querySelectorAll(".pdf-moved")].map(m => m.dataset.text));
+    // The PDF has it on top of the next page.
+    const texts = n.flow.rows.map((_, i) => i).filter(i => i !== row() && i >= chapter("Uvod") && i < chapter("Zaver")).map(i => lineText(i).split("\n").join(" ")), at = (list, more = []) => [...more, ...list].map((t, i) => [t, 84 + 14.5 * i]);
+    const front = pagesLike(0).pages.slice(0, sheetOf(n.placed.at[chapter("Uvod")]) + 0), first = texts.slice(0, 36), second = texts.slice(36, 72), rest = texts.slice(72);
+    compiled = pdfOf([...front, [["1 Uvod", 84, 17], ...at(first.slice(1)).map(([t, y]) => [t, y + 20]), ["6", 760]], [...at(second, ["Tabulka 1.1: kmax Posunuta tabulka x2", "Leva Prava", "Dole Nahore"]), ["7", 760]], ...(rest.length ? [[...at(rest), ["8", 760]]] : []), [["2 Zaver", 84, 17], ["Posledni text prace.", 120], ["9", 760]]]);
+    await compileNow(); await until(() => now()?.floated?.length, "The table is found in the PDF"); await settle(400);
+    n = now(); top = sheetOf(n.placed.at[chapter("Uvod")]);
+    check(n.floated[0]?.slot === "top" && n.floated[0]?.later === 1, "on top of the next page: " + JSON.stringify(n.floated));
+    check(paperOf(card()) === top + 1, `It is drawn there: ${paperOf(card())}, ${top + 1}`);
+    const box = card().getBoundingClientRect(), edge = papers()[top + 1].getBoundingClientRect(), under = para("Odstavecc");
+    check(near((box.top - edge.top) / zoom(), (look.pageLookNow().page.top + 8) * PX, 4), "right under the edge of the text: " + (box.top - edge.top) / zoom());
+    const above = para("Odstavecb").dom.getBoundingClientRect(), below = under.dom.getBoundingClientRect();
+    check((below.top - above.bottom) / zoom() < 8, "Nothing is left at its place in the text: " + (below.top - above.bottom) / zoom());
+    check(n.placed.sheets.every(s => near(s.height, 845.047 * PX, .5)), "No sheet is longer than A4");
+    const mark = page.querySelector(".pdf-moved");
+    check(mark?.dataset.text.replaceAll("\u00a0", " ") === `Tabulka 1.1 je v PDF na straně ${n.shown[top + 1].number}.`, "The mark says where it is: " + mark?.dataset.text);
+    check(!page.innerText.includes("je v\u00a0PDF na") && !!mark.closest("[aria-hidden=true]"), "and is only drawn");
+    inPlace("a table moved by TeX");
+    // It is edited where it is seen.
+    const cell = card().querySelector("td"); cell.scrollIntoView({ block: "center" }); await settle(200);
+    const c = cell.getBoundingClientRect(); await click(c.right - 3, c.top + c.height / 2); check(card().contains(document.activeElement), "A click there edits its cell");
+    await key("End"); await key("x"); check(cell.textContent === "Levax", "The letter is in the cell: " + cell.textContent);
+    const tools = card().querySelector(".lab-obj-tools")?.getBoundingClientRect(); check(!!tools && near(tools.top, card().getBoundingClientRect().bottom, 8), "Its tools stand under it: " + tools?.top);
+    document.activeElement.blur(); await settle(300);
+    check(text() === FLOAT.replace("Leva &", "Levax &"), "Only this word changed in the source");
+    // Arrows go from the text above its place to the text under it and back.
+    const caret = async (p, end) => { p.dom.scrollIntoView({ block: "center" }); await settle(150); const r = p.dom.getBoundingClientRect(); await click(end ? r.left + 40 : r.left + 40, end ? r.bottom - 6 : r.top + 6); }, held = () => look.lookParts().find(p => p.view?.hasFocus())?.view.state.selection.$from.parent.textContent.slice(0, 9);
+    await caret(para("Odstavecb"), true); check(held() === "Odstavecb", "The caret is above: " + held()); await key("ArrowDown"); check(held() === "Odstavecc", "Arrow down passes the place of the table: " + held()); await key("ArrowUp"); check(held() === "Odstavecb", "and up back: " + held());
+    // Typing above it does not make it jump.
+    const list = order(), places = []; await key("End");
+    for (const letter of "abcdefgh") { await key(letter); places.push(paperOf(card())); }
+    check(places.every(k => k === top + 1), "It stays on its page while the text above is typed: " + places);
+    check(order() === list, "and in its place in the document");
+    for (let i = 0; i < 12 && text() !== FLOAT; i++) { await key("z", 2); await settle(120); }
+    inPlace("after typing above a moved table");
+    // A table added above it: the number it has now is that of another one in the last PDF.
+    { const at = text().indexOf("\\begin{table}"), more = "\\begin{table}[ht]\n\\caption{Pridana}\n\\begin{tabular}{l}\nNova \\\\\n\\end{tabular}\n\\end{table}\n\n\\FloatBarrier\n\n", said = () => [...page.querySelectorAll(".pdf-moved")].map(m => m.dataset.text.replaceAll("\u00a0", " "));
+      mode("latex"); await settle(); sourceView.dispatch({ changes: { from: at, insert: more }, userEvent: "input" }); mode("word"); await until(() => blocks.textContent.includes("Pridana"), "A table is added"); await settle(400);
+      check(said().length > 0 && said().some(t => /^Tabulka je v PDF /.test(t)) && !said().some(t => /Tabulka 1\.[12] je/.test(t)), "The mark does not join its new number with the page of the last PDF: " + said());
+      // \\FloatBarrier prints nothing and takes no place: its card hangs in the margin.
+      const n = now(), bar = n.flow.rows.findIndex(r => r.barrier), chip = [...blocks.children].find(c => c.textContent.includes("Hranice obrázků"));
+      check(bar > 0 && chip && !n.flow.part.some(p => look.lookParts()[p].card === chip), "It is no part of the page, the row under it knows of it: " + [bar, chip?.className]);
+      mode("latex"); await settle(); sourceView.dispatch({ changes: { from: at, to: at + more.length }, userEvent: "input" }); mode("word"); await until(() => !blocks.textContent.includes("Pridana"), "and is away again"); await settle(400);
+      check(text() === FLOAT && said().join() === `Tabulka 1.1 je v PDF na straně ${now().shown[paperOf(card())].number}.`, "Its number is that of the PDF again: " + said()); }
+    // The look off: it is back in the text.
+    $("wz-pdf-look").click(); await settle(300);
+    check(!blocks.querySelector(".pdf-lifted") && !card().getAttribute("style") && !page.querySelector(".pdf-moved"), "Without the look it stands in the text: " + card().getAttribute("style"));
+    $("wz-pdf-look").click(); await until(() => blocks.querySelector(".pdf-lifted"), "and with it where the PDF has it"); await settle(300); inPlace("a moved table, the look on again");
+  }
+
+  step = "a long table on more sheets";
+  {
+    const cells = Array.from({ length: 95 }, (_, i) => `Zaznam${i} & ano \\\\ \\hline`).join("\n"), LONGTABLE = head => HEAD + "\\chapter{Uvod}\n\n" + LONG(0) + "\n\n\\begin{longtable}{|l|l|}\n\\caption{Dlouha tabulka}\\\\\n\\hline\nPrvni hlava & A \\\\ \\hline\n" + head + cells + "\n\\end{longtable}\n\n" + LONG(1) + "\n\n\\end{document}\n";
+    binary = {}; const LT = LONGTABLE("\\endfirsthead\n\\hline\nDalsi hlava & B \\\\ \\hline\n\\endhead\n");
+    await open(LT); await until(() => blocks.querySelector(".pdf-split"), "The table is divided"); await settle(500);
+    const table = () => blocks.querySelector(".pdf-long-table .lab-foreign-table"), rows = () => [...table().rows], inside = r => { const k = paperOf(r), b = papers()[k]?.getBoundingClientRect(), q = r.getBoundingClientRect(), p = look.pageLookNow().page; return k >= 0 && (q.top - b.top) / zoom() > p.top * PX - 2 && (q.bottom - b.top) / zoom() < (p.top + p.textHeight) * PX + 2; };
+    const on = rows().map(paperOf), first = on[0], sheetsOf = [...new Set(on)].sort((a, b) => a - b);
+    check(sheetsOf.length === 3 && rows().every(inside), "Every row stands in the text of one of three sheets: " + on.join());
+    check(now().placed.sheets.every(s => near(s.height, 845.047 * PX, .5)), "No sheet is longer than A4");
+    check(on.slice(2).every((k, i, all) => !i || k >= all[i - 1]) && paperOf(rows()[1]) === first + 1, "The rows go on in their order, the second head opens the second sheet");
+    const opens = k => rows().slice(2).find(r => paperOf(r) === k).getBoundingClientRect(), head = rows()[1].getBoundingClientRect(), copy = page.querySelector(".pdf-head-copy");
+    check(near(head.bottom, opens(first + 1).top, 1.5), "The head stands right above the first row there: " + (opens(first + 1).top - head.bottom));
+    const drawnHead = copy?.querySelector("tr").getBoundingClientRect();
+    check(page.querySelectorAll(".pdf-head-copy").length === 1 && copy.textContent.includes("Dalsi hlava") && near(drawnHead.bottom, opens(first + 2).top, 1.5) && near(drawnHead.left, head.left, 1), "On the third sheet it is only drawn: " + drawnHead?.bottom + ", " + opens(first + 2).top);
+    check(!!copy.closest("[aria-hidden=true]") && !copy.querySelector("[contenteditable]") && !copy.closest("#lab-blocks"), "Nobody can write into it or read it twice");
+    check([...table().querySelectorAll("td")].filter(td => td.textContent === "Dalsi hlava").length === 1, "The table has its rows once");
+    inPlace("a long table");
+    const cell = rows().find(r => paperOf(r) === first + 2).cells[0], was = cell.textContent; cell.scrollIntoView({ block: "center" }); await settle(200);
+    const c = cell.getBoundingClientRect(); await click(c.right - 3, c.top + c.height / 2); await key("End"); await key("q"); check(document.activeElement === cell && cell.textContent === was + "q", "A cell of the third sheet is edited in its place: " + cell.textContent);
+    const tools = blocks.querySelector(".pdf-long-table .lab-obj-tools").getBoundingClientRect(), paper = papers()[first + 2].getBoundingClientRect(); check(tools.top > paper.top && tools.bottom < paper.bottom, "The tools are on its sheet");
+    await key("ArrowRight"); document.activeElement.blur(); await settle(300);
+    check(text() === LT.replace(was + " &", was + "q &"), "Only this word changed in the source");
+    // Without \\endfirsthead the caption and the head are repeated.
+    const HEADED = LONGTABLE("\\endhead\n"); await open(HEADED); await until(() => page.querySelectorAll(".pdf-head-copy").length === 2, "The head of all pages is drawn on the other two"); await settle(300);
+    check([...page.querySelectorAll(".pdf-head-copy")].every(h => h.textContent.includes("Dlouha tabulka") && h.textContent.includes("Prvni hlava")), "with the caption, as longtable does it");
+    check(rows().every(inside), "The rows are on the sheets: " + rows().map(paperOf).join());
+    // The copies follow what is typed into the head, before the caret leaves it.
+    const named = rows()[0].cells[0]; named.scrollIntoView({ block: "center" }); await settle(200); const n = named.getBoundingClientRect(); await click(n.right - 3, n.top + n.height / 2); await key("End"); await key("q"); await settle(150);
+    check(document.activeElement === named && [...page.querySelectorAll(".pdf-head-copy")].map(h => h.querySelector("td").textContent).join() === "Prvni hlavaq,Prvni hlavaq", "The copied heads have the new letter at once: " + [...page.querySelectorAll(".pdf-head-copy")].map(h => h.textContent).join(" | "));
+    document.activeElement.blur(); await settle(300); check(text() === HEADED.replace("Prvni hlava &", "Prvni hlavaq &"), "In the source it is once: " + text().split("\n").filter(l => /hlava/.test(l)).join(" | "));
+    // A foot stands under the rows of every page; its own row is on the first one.
+    const FOOT = LONGTABLE("\\endhead\n\\hline\nPata & C \\\\\n\\endfoot\n"); await open(FOOT); await until(() => page.querySelectorAll(".pdf-foot-copy tr").length === 2, "A table with a foot is divided too"); await settle(300);
+    {
+      const pages = [...new Set(rows().map(paperOf))].sort((a, b) => a - b), feet = [rows()[1], ...page.querySelectorAll(".pdf-foot-copy tr")].map(r => r.getBoundingClientRect()), body = rows().slice(2);
+      // The line of the foot ends the text of the page; what is under that line (4.35 pt of a row) hangs below it, as longtable counts only its height.
+      const { top, textHeight } = look.pageLookNow().page, under = r => { const q = r.getBoundingClientRect(), b = papers()[paperOf(r)].getBoundingClientRect(); return (q.bottom - b.top) / zoom() / PX - top - textHeight; };
+      check(pages.length === 3 && body.every(inside) && under(rows()[1]) < 4.36 && now().placed.sheets.every(s => near(s.height, 845.047 * PX, .5)), "on three sheets of A4: " + pages.join() + ", the foot " + under(rows()[1]));
+      check(pages.every((k, i) => { const last = body.filter(r => paperOf(r) === k).pop().getBoundingClientRect(); return near((feet[i].top - last.bottom) / zoom(), 0, .7) && near(feet[i].left, last.left, 1); }), "The foot stands right under the last row of every sheet: " + pages.map((k, i) => round(feet[i].top - body.filter(r => paperOf(r) === k).pop().getBoundingClientRect().bottom)).join());
+      check([...page.querySelectorAll(".pdf-foot-copy")].every(c => c.closest("[aria-hidden=true]") && !c.querySelector("[contenteditable]")) && !remarks().some(t => t.includes("dlouhá tabulka pokračuje")) && text() === FOOT, "Nobody writes into the copies, no sheet excuses itself and the source is the same");
+    }
+    // Without a head the next page begins with the second half of an \\hline: its lower edge is on \\topskip.
+    await open(LT.replace(/\\endfirsthead[^]*?\\endhead\n/u, "")); await until(() => blocks.querySelector(".pdf-split"), "A table without a head is divided"); await settle(300);
+    { const next = rows().find(r => paperOf(r) === paperOf(rows()[0]) + 1), b = papers()[paperOf(next)].getBoundingClientRect(); check(near((next.getBoundingClientRect().top - b.top) / zoom() / PX - look.pageLookNow().page.top, 11.6, .5), "Its rows begin where TeX has them on a page: " + (next.getBoundingClientRect().top - b.top) / zoom() / PX); }
+    // On one page the head for the other pages is not printed, and the rows are as high as in TeX.
+    const SHORT = LT.replace(/Zaznam[4-9]\d.*\n/gu, "").replace(/Zaznam\d\d.*\n/gu, ""); await open(SHORT); await until(() => blocks.querySelector(".pdf-split"), "A short one is drawn by the same rules"); await settle(500);
+    {
+      const seen = rows().filter(r => getComputedStyle(r).visibility !== "hidden"), t = seen.map(r => r.getBoundingClientRect().top / zoom() / PX);
+      check(table().rows.length === 12 && seen.length === 11 && seen[0].textContent.includes("Prvni hlava") && !seen.some(r => r.textContent.includes("Dalsi hlava")) && !page.querySelector(".pdf-head-copy,.pdf-foot-copy"), "One head, not two: " + seen.map(r => r.cells[0].textContent).join());
+      // The head has its rules above and below, the row under it none above: from there on the letters are 14.9 pt apart.
+      const apart = t.slice(1).map((y, i) => y - t[i]); check(near(apart[0], 15.3, .06) && near(apart[1], 14.5, .06) && apart.slice(2).every(d => near(d, 14.9, .06)), "The rows are as high as in TeX: " + apart.map(d => d.toFixed(2)).join(" "));
+      check(text() === SHORT, "The source is the same");
+    }
+    binary = {}; await open(MAIN); await until(() => now()?.placed.sheets.length > 6, "MAIN again"); await settle(300);
+  }
+
+  step = "tables as the PDF has them";
+  {
+    binary = {}; const grid = rows => "\\begin{tabular}{|l|l|}\n\\hline\n" + rows + "\\hline\n\\end{tabular}\n", float = x => "\\begin{table}[h]\n\\centering\n\\caption{Popisek}\n" + x + "\\end{table}\n", note = "Velmi dlouha poznamka o tom, ze tento vzorek byl pred zkouskou ulozen v suchu a teple.";
+    const PAPER = HEAD + "\\chapter{Uvod}\n\nPrvni\\footnote{Prvni poznamka.} veta.\n\n" + float(grid("Ztracena\\footnote{" + note + "} & 1 \\\\\n")) + "\nDruha veta.\n\n" + float(grid("Znacka\\footnotemark & 2 \\\\\n")) + "\\footnotetext{Text ke znacce.}\n\nTreti veta.\n\n" +
+      "\\begin{longtable}{|l|l|}\n\\hline\nHlava & A \\\\ \\hline\n\\endhead\nDlouha\\footnote{" + note + "} & 3 \\\\ \\hline\nDalsi & 4 \\\\ \\hline\n\\end{longtable}\n\nCtvrta\\footnote{Ctvrta poznamka.} veta.\n\n" +
+      float("\\resizebox{\\textwidth}{!}{%\n" + grid(("Velmi siroky sloupec tabulky, ktery se nevejde & " + "stejne tak siroky druhy sloupec teto tabulky").replace(/tabulky/gu, "tabulky ktera nema konec") + " \\\\\n") + "}\n") + "\n\\begin{table}[h]\n\\centering\n\\begin{tabular}{|l|p{6cm}|}\n\\hline\nPopis & Odstředivé čerpadlo s frekvenčním měničem a s měřením příkonu \\\\\n\\hline\n\\end{tabular}\n\\end{table}\n\nPosledni veta.\n\n\\end{document}\n";
+    await open(PAPER); await until(() => para("Posledni veta")?.laid && notes.children.length === 4, "The paper is drawn with four notes: " + notes.children.length); await settle(600);
+    const width = look.pageLookNow().page.textWidth * PX, cardOf = t => [...blocks.querySelectorAll(".lab-object")].find(c => c.textContent.includes(t)), wide = t => cardOf(t).querySelector("table").getBoundingClientRect().width / zoom();
+    check(["Ztracena", "Znacka", "Dlouha"].every(t => wide(t) < width / 2), "A note does not make its cell wide: " + ["Ztracena", "Znacka", "Dlouha"].map(t => round(wide(t))).join());
+    const marks = [...blocks.querySelectorAll("sup.lab-fn")];
+    check(marks.length === 5 && !marks.some(m => m.hasAttribute("data-unsure")) && marks[1].title.includes(note) && marks[1].title.includes("nevytiskne"), "In the cell is its number, the text in the tooltip, and that LaTeX loses it: " + marks.map(m => m.title.slice(0, 40)).join("|"));
+    // LaTeX counts the lost one as well and prints the others: 1, 3 (\\footnotetext), 4 (longtable), 5.
+    check([...notes.children].map(li => li.dataset.number + li.textContent).join("|") === "1Prvni poznamka.|3Text ke znacce.|4" + note + "|5Ctvrta poznamka.", "Under the page are those LaTeX prints there, with their numbers: " + [...notes.children].map(li => li.dataset.number + li.textContent).join("|"));
+    const mark = blocks.querySelector(".pdf-note-text"); check(mark?.getBoundingClientRect().height === 0 && mark.classList.contains("pdf-hang") && mark.querySelector(".lab-paper-chip").textContent.includes("Text poznámky"), "\\footnotetext takes no place in the text, its name hangs in the margin");
+    const gapUnder = t => { const c = cardOf(t).getBoundingClientRect(), p = para({ Ztracena: "Druha veta", Znacka: "Treti veta" }[t]).dom.getBoundingClientRect(); return (p.top - c.bottom) / zoom(); };
+    check(near(gapUnder("Ztracena"), gapUnder("Znacka"), 1), "The text under it stands as under any other table: " + gapUnder("Ztracena") + ", " + gapUnder("Znacka"));
+    check(near(wide("siroky"), width, 1.5) && Number(cardOf("siroky").querySelector("table").style.zoom) < .95, "\\resizebox{\\textwidth} is as wide as the text: " + wide("siroky") + " of " + width);
+    const cell = [...blocks.querySelectorAll(".lab-foreign-table td")].find(td => td.textContent.startsWith("Odstředivé")), linesOf = td => { const out = [""]; for (const n of td.childNodes) if (n.classList?.contains("pdf-note-end")) { if (n.classList.contains("pdf-note-hyphen")) out[out.length - 1] += "-"; out.push(""); } else out[out.length - 1] += n.textContent; return out.map(l => l.trim()); };
+    check(linesOf(cell).join("|") === "Odstředivé čerpadlo s frekvenč-|ním měničem a s měřením příko-|nu" && near(cell.getBoundingClientRect().height / zoom(), (3 * 14.5 + .8) * PX, 1), "A cell of a p column has the lines and hyphens of TeX: " + linesOf(cell).join("|"));
+    check(cell.textContent === "Odstředivé čerpadlo s frekvenčním měničem a s měřením příkonu", "Its text is whole");
+    inPlace("tables");
+    cell.scrollIntoView({ block: "center" }); await settle(200); const c = cell.getBoundingClientRect(); await click(c.left + 40, c.top + 8); await key("End"); await key("x"); await settle(100);
+    check(!cell.classList.contains("pdf-cell-laid"), "Typing takes the lines away"); document.activeElement.blur(); await settle(500);
+    const again = [...blocks.querySelectorAll(".lab-foreign-table td")].find(td => td.textContent.startsWith("Odstředivé"));
+    check(again.classList.contains("pdf-cell-laid") && text().length === PAPER.length + 1 && text().replace(again.textContent, "Odstředivé čerpadlo s frekvenčním měničem a s měřením příkonu") === PAPER, "and they are back when the caret has left; the source has the letter and nothing else: " + again.textContent);
+    $("wz-pdf-look").click(); await settle(400);
+    check(!blocks.querySelector(".pdf-note-end,.pdf-cell-laid,.pdf-note-text,.pdf-row-gone,.lab-foreign-table[style],.lab-foreign-table [style]"), "Without the look nothing of it stays: " + [...blocks.querySelectorAll(".pdf-note-end,.pdf-cell-laid,.pdf-note-text,.pdf-row-gone,.lab-foreign-table[style],.lab-foreign-table [style]")].map(e => e.className + " " + e.getAttribute("style")).join());
+    $("wz-pdf-look").click(); await until(() => now()?.placed.sheets.length > 2 && blocks.querySelector(".pdf-cell-laid"), "and with it all is there again");
+    await open(MAIN); await until(() => now()?.placed.sheets.length > 6, "MAIN again"); await settle(300);
+  }
+
+  seed = words;
+  step = "off, on, other modes";
+  {
+    const button = $("wz-pdf-look"), clean = () => !page.classList.contains("pdf-paged") && !layer() && !$("ws-page") && !page.style.minHeight && !blocks.querySelector("[class*=pdf-],[data-pdf-note]") && ![...notes.children].some(li => li.getAttribute("style"));
+    button.click(); await settle(300);
+    check(clean(), "The switch takes the sheets away");
+    check(!paragraphs().some(p => p.dom.getAttribute("style")), "with all distances");
+    button.click(); await until(() => page.classList.contains("pdf-paged"), "and brings them back"); await settle(300); inPlace("on again");
+    mode("hybrid"); await settle(400); check(clean(), "Hybrid mode has no sheets");
+    mode("word"); await settle(600); check(!!layer(), "Word mode has them again"); inPlace("Word mode again");
+    thesis = false;
+    // The semester template: header, footer and its own count behind the title page.
+    await open(["\\documentclass[a4paper,12pt]{article}", "\\usepackage[T1]{fontenc}", "\\usepackage[utf8]{inputenc}", "\\usepackage[czech]{babel}", "\\usepackage{lmodern}", "\\usepackage{tul-semestralni}", "\\Fakulta{TUL}", "\\begin{document}", "\\TitulniStrana", "\\section{Uvod}", ...Array.from({ length: 8 }, (_, i) => LONG(i) + "\n"), "\\begin{equation}", "a = b", "\\end{equation}", "", "\\end{document}", ""].join("\n"), "tul-semester");
+    await until(() => layer() && papers().length > 2, "The semester template has sheets: " + look.pageLookReason() + page.className); await settle(300);
+    const count = papers().length - 1;
+    check(papers().map((_, k) => number(k)).join() === ["", ...Array.from({ length: count }, (_, i) => `${i + 1} / ${count}`)].join(), "It counts behind its title page and prints the total: " + papers().map((_, k) => number(k)));
+    check(papers()[1].querySelectorAll(".pdf-sheet-text:not(.pdf-sheet-number)").length === 2 && papers()[1].querySelectorAll(".pdf-sheet-logo").length === 2 && !papers()[0].querySelector(".pdf-sheet-logo"), "The footer has two lines, the header two logos, the title page nothing");
+    check(blocks.querySelector(".lab-eq")?.dataset.live === "1", "Formulas are counted through the paper: " + blocks.querySelector(".lab-eq")?.dataset.live);
+    panel.scrollTop = 0; await settle(150);
+    check($("ws-page").textContent === "Titulní strana", "Status bar on the title page: " + $("ws-page").textContent);
+    panel.scrollTop = panel.scrollHeight; await settle(150);
+    check($("ws-page").textContent === `Strana ${count} z ${count}`, "and at the end: " + $("ws-page").textContent);
+    inPlace("semester");
+    // \\newpage in the lines of a paragraph, and notes of a page ended by it.
+    await open("\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\n\\TitulniStrana\n\\section{Uvod}\n\nPrvni odstavec\\footnote{Jedna.}.\n\n\\newpage\nDruhy odstavec.\n\n\\bibliographystyle{unsrt}\n\\bibliography{literatura}\n\\end{document}\n");
+    await until(() => layer() && papers().length > 2, "\\newpage right above a text begins a sheet"); await settle(300);
+    const first = now().placed.sheets[1], size = look.pageLookNow().page, foot = first.top + (size.top + size.textHeight) * 96 / 72.27;
+    check(papers().length === 3 && lineText(now().placed.sheets[2].from).includes("Druhy odstavec"), "and only one: " + papers().length);
+    check(first.notes > foot - 20 && first.notes < foot, "The notes of a page ended by it stand at its foot: " + [first.notes, foot]);
+    // The title page, the contents and the page break in one card: numbers and starts after the very first compile.
+    {
+      const head = "\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\n", parts = Array.from({ length: 24 }, (_, i) => LONG(i) + "\n").join("\n") + "\n\\end{document}\n";
+      for (const [front, contents] of [["\\TitulniStrana\n% obsah\n\\tableofcontents\n\\newpage\n\n", false], ["\\TitulniStrana\n\n\\tableofcontents\n\\newpage\n\n", false], ["\\TitulniStrana\n\\tableofcontents\n\n", true]]) {
+        step = "the contents of a semester paper " + JSON.stringify(front);
+        binary = {}; await open(head + front + "\\section{Uvod}\n\n" + parts, "tul-semester"); await until(() => layer() && papers().length > 5, "It has sheets"); await settle(400);
+        const n = now(), start = chapter("Uvod"), body = n.placed.sheets.map(s => s.from).filter(r => r >= start), from = [start, ...body.filter(r => r > start + 4).map(r => r - 2)], top = 165;
+        if (!contents) check(n.placed.sheets.some(s => s.from === start), "The text begins a sheet before a compile");
+        const lines = (a, b, at) => Array.from({ length: b - a }, (_, i) => [(a + i === start ? "1 " : "") + lineText(a + i), at + 14.5 * i]), pages = [[["SEMESTRALNI PRACE", 200], ["Nazev prace", 300, 24]], [["Obsah", top, 17], ["1 Uvod 2", top + 30], ["1.1 Dalsi 4", top + 50], ["1.2 Posledni 5", top + 70]]];
+        from.forEach((r, i) => { const own = lines(r, from[i + 1] ?? n.flow.rows.length, contents && !i ? top + 110 : top); if (contents && !i) pages[1].push(...own); else pages.push(own); });
+        const wanted = from.slice(contents ? 1 : 0).map(lineText);
+        compiled = pdfOf(pages); await compileNow(); await until(() => now()?.known.length > 1, "The PDF is read"); await settle(300);
+        const begin = () => now().placed.sheets.map(s => lineText(s.from));
+        check(wanted.every(t => begin().includes(t)), "After the first compile every sheet begins with the line of the PDF: " + wanted.filter(t => !begin().includes(t)).map(t => t.slice(0, 24)).join("|") + " <> " + begin().map(t => t.slice(0, 24)).join("|"));
+        const pageOf = t => now().shown[begin().indexOf(t)];
+        check(wanted.every((t, i) => pageOf(t)?.page === i + 3 && pageOf(t)?.number === String(i + 2)) && now().total >= pages.length - 1, `The contents are there and counted: ${JSON.stringify(wanted.map(pageOf))}, ${now().total}, ${pages.length} pages`);
+        check(blocks.querySelectorAll(".pdf-shot").length === 2, "Two pictures: " + blocks.querySelectorAll(".pdf-shot").length);
+        inPlace("semester with contents");
+      }
+      step = "off, on, other modes"; binary = {};
+    }
+    step = "logos of the header";
+    {
+      const PAPER = "\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\n\\TitulniStrana\n\\section{Uvod}\n\nPrvni odstavec.\n\n\\end{document}\n";
+      const picture = word => pdfOf([[[word, 30, 20]]], 200, 60), file = "podklady/logo-tul-txt.pdf", url = () => layer()?.querySelector(".pdf-sheet-logo")?.style.backgroundImage.slice(5, -2) ?? "", gone = u => fetch(u).then(() => false, () => true);
+      binary = { [file]: picture("PRVNI") }; await open(PAPER, "tul-semester"); await until(() => url(), "The logo of the first paper is drawn"); const first = url();
+      binary = { [file]: picture("JINA") }; await open(PAPER, "tul-semester"); await until(() => url() && url() !== first, "Another paper has its own logo under the same name");
+      check(await gone(first), "and the picture of the first one is let go");
+      binary = {}; await open(PAPER, "tul-semester"); await until(() => layer()?.querySelector(".pdf-sheet-logo"), "The paper has its sheets"); await settle(300);
+      check(!url(), "A paper without the file has an empty header");
+      // The file is there at the next compile.
+      compiled = pdfOf([[["SEMESTRALNI PRACE", 200]], [["1 Uvod", 165, 17], ["Prvni odstavec.", 200]]]); await compileNow(); await settle(600);
+      check(!url(), "A compile alone brings no logo");
+      binary[file] = picture("NOVA"); compiled = pdfOf([[["SEMESTRALNI PRACE", 210]], [["1 Uvod", 165, 17], ["Prvni odstavec.", 200]]]); await compileNow();
+      await until(() => url(), "After a compile it is looked for again"); const third = url();
+      compiled = pdfOf([[["SEMESTRALNI PRACE", 220]], [["1 Uvod", 165, 17], ["Prvni odstavec.", 200]]]); await compileNow(); await settle(600);
+      check(url() === third, "The same file is not drawn anew");
+      binary = {};
+    }
+    await displayChecks();
+    step = "off, on, other modes";
+    await open("\\documentclass{beamer}\n\\begin{document}\n\\begin{frame}{Snimek}\nText snimku.\n\\end{frame}\n\\end{document}\n", "");
+    await settle(800);
+    check(clean(), "A presentation has none");
+  }
+  /** A paper of a few words or of none, and lists of literature that do not begin with a number: found by the testers of the night of 25 December. */
+  /** Measured in LaTeX on 26 December: a float with [H], and one LaTeX does not put here, leave the first paragraph under a heading without its indent;
+   *  one it puts here (h) and a long table give it back. And the first word there is counted without the kerning polyglossia cut ("Vý"). */
+  const underHeadings = async () => {
+    step = "the first paragraph under a heading";
+    const was = thesis, T = "\\begin{tabular}{l}a\\end{tabular}\n", float = o => "\\begin{table}" + o + "\n\\caption{Tabulka}\n" + T + "\\end{table}";
+    const cases = [["Prvni", "", true], ["Druhy", float("[H]"), true], ["Treti", float("[htbp]"), false], ["Ctvrty", float(""), true], ["Paty", "\\begin{longtable}{l}\na\\\\\n\\end{longtable}", false], ["Sesty", float("[H]") + "\n\n" + float("[t]"), true], ["Sedmy", "Vlozeny text.\n\n" + float("[H]"), false]];
+    thesis = false; binary = {};
+    const paper = ["\\documentclass[a4paper,12pt]{article}", "\\usepackage[T1]{fontenc}", "\\usepackage{lmodern}", "\\usepackage[czech]{babel}", "\\usepackage{float,longtable}", "\\begin{document}", ...cases.map(([name, over]) => "\\section{Oddil}\n\n" + (over && over + "\n\n") + name + " odstavec " + LONG(1)), "\\end{document}", ""].join("\n");
+    await open(paper, "blank"); await until(() => para("Sedmy") && now()?.placed.sheets.length > 1, "The paper is drawn"); await settle(300);
+    for (const [name, over, bare] of cases) { const p = para(name); check(p.dom.classList.contains("pdf-flush") === bare, name + (bare ? " has no indent" : " has its indent") + " under " + (over.split("\n")[0] || "the heading")); }
+    thesis = was; if (!was) return;
+    const V = "Výsledná pevnost spoje nebyla v~dřívějších pracích sledována, pokud nebyl překročen dovolený průhyb. Kolega z~partnerské katedry připravil sadu vzorků ze stejné tavby před zahájením každé série. Cena použitých dílů překročila očekávání i~při nízkém tlaku, protože povrch byl předem odmaštěn. Výsledná pevnost spoje nebyla v~dřívějších pracích sledována, jak ukazuje porovnání obou variant. Výsledná pevnost spoje překročila očekávání i~při nízkém tlaku, což potvrdilo i~opakované měření.";
+    await open(MAIN.slice(0, MAIN.indexOf("\\ThesisStart{male}")) + "\\ThesisStart{male}\n\n\\chapter{Uvod}\n" + V + "\n\n\\section{Oddil}\n\\begin{table}[H]\n\\caption{Tabulka}\n" + T + "\\end{table}\n\n" + V + "\n\n\\end{document}\n");
+    await until(() => paragraphs().filter(p => p.node.textContent.startsWith("Výsledná")).length > 1 && paragraphs().every(p => p.laid), "The thesis is drawn"); await settle(300);
+    for (const p of paragraphs().filter(p => p.node.textContent.startsWith("Výsledná"))) { const ends = p.laid.lines.map(l => p.node.textBetween(0, l.to, "", "x").slice(-6)); check(ends.length === 7 && ends[0] === "překro" && ends[1].trim().endsWith("ejné"), "Its lines end as in the PDF: " + ends.join(" | ")); }
+  };
+  const smallPapers = async () => {
+    const was = thesis, SETUP = "\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\n", paper = body => SETUP + "\\TitulniStrana\n\n" + body + "\n\n\\end{document}\n";
+    const TITLE = [["SEMESTRALNI PRACE", 200], ["Semestralni prace", 260], ["Autor prace Jmeno Prijmeni", 700]], pdf = (...pages) => pdfOf([TITLE, ...pages.map((lines, i) => [...lines.map((t, j) => [t, 165 + 20 * j]), ["Technicka univerzita v Liberci", 795, 8], ["Studentska 1402/2, 461 17 Liberec 1 | www.tul.cz " + (i + 1) + " / " + pages.length, 805, 9]])]);
+    const show = async (name, source, pages) => { step = name; binary = { "build/main.pdf": pages }; await open(source, "tul-semester"); await until(() => now()?.pictures.size > 0, "The PDF is read"); await settle(400); };
+    const notes = () => [...blocks.querySelectorAll("[data-pdf-note]")].map(e => e.dataset.pdfNote).join(" | "), pictured = kind => [...now().pictures].filter(([key]) => key.startsWith(kind)).flatMap(([, p]) => p.pieces.map(x => x.page)).join();
+    thesis = false;
+    await show("a report of one sentence", paper("\\section{Uvod}\n\nZkousim psat."), pdf(["1 Uvod", "Zkousim psat."]));
+    check(papers().length === 2 && pictured("title") === "1" && now().total === 1, "The title and the one page of the text: " + [papers().length, pictured("title"), now().total]);
+    await show("a table and one sentence", paper("\\section{Data}\n\n\\begin{tabular}{ll}\nVzorek & Tvrdost \\\\\nOcel & 12 \\\\\nMed & 7 \\\\\n\\end{tabular}\n\nMed je mekka."), pdf(["1 Data", "Vzorek Tvrdost", "Ocel 12", "Med 7", "Med je mekka."]));
+    check(papers().length === 2 && pictured("title") === "1", "The page with the table is no page of the template: " + [papers().length, pictured("title")]);
+
+    const BIB = "@book{kolar,\n author={Kolar, Vit},\n title={Chlazeni elektroniky v praxi},\n publisher={Vzorove nakladatelstvi},\n year={2020}\n}\n@manual{norma,\n title={Zkouseni tahem za pokojove teploty},\n year={2021}\n}\n", sources = commands.lab_sources;
+    commands.lab_sources = () => [{ rel: "zdroje.bib", text: BIB, revision: "1", problem: null }];
+    const cited = paper("\\section{Uvod}\n\n" + LONG(1) + "\n\n" + LONG(2) + " Tak to pise \\cite{kolar} i \\cite{norma}.\n\n\\bibliographystyle{unsrt}\n\\bibliography{zdroje}"), text1 = ["1 Uvod", ...[LONG(1), LONG(2) + " Tak to pise Kolar (2020) i Zkouseni (2021)."].flatMap(t => t.match(/.{1,80}(?: |$)/g).map(l => l.trim()))];
+    for (const [name, ...lines] of [["a surname", "KOLAR, Vit, 2020. Chlazeni elektroniky v praxi. Vzorove nakladatelstvi."], ["an institution", "Ceska agentura pro normy (2021). Zkouseni tahem za pokojove teploty."], ["a title", "Zkouseni tahem za pokojove teploty. Vzorove nakladatelstvi."]]) {
+      await show("literature that begins with " + name, cited, pdf([...text1, "Reference", ...lines]));
+      check(pictured("bibliography") === "2" && !/nic vytišt|nenašli/.test(notes()), "It is found under the text: " + pictured("bibliography") + " " + notes());
+    }
+    { // What stands under the list on its page is on the Word page itself: it is not in the picture of the list as well.
+      const foot = [["Technicka univerzita v Liberci", 795, 8], ["Studentska 1402/2, 461 17 Liberec 1 | www.tul.cz 1 / 1", 805, 9]], said = LONG(1), body = "\\section{Uvod}\n\n" + said + " Tak to pise \\cite{kolar}.", tail = "\n\n\\bibliographystyle{unsrt}\n\\bibliography{zdroje}", lines = ["1 Uvod", ...(said + " Tak to pise [1].").match(/.{1,80}(?: |$)/g).map(l => l.trim())].map((t, j) => [t, 165 + 15 * j]), end = 165 + 15 * lines.length;
+      const list = [["Reference", end + 30, 17], ["[1] Vit Kolar. Chlazeni elektroniky v praxi. 2020.", end + 60]], FIG = "\n\n\\begin{figure}[b]\n\\centering\n\\includegraphics[width=5cm]{x.png}\n\\caption{Popisek dole na strane}\n\\end{figure}\n\n" + "Posledni veta prace pod obrazkem.";
+      for (const [name, source, under] of [["a note", body.replace("Tak to", "Tak\\footnote{Poznamka pod carou k vete.} to"), [["1 Poznamka pod carou k vete.", 765, 10]]], ["a figure at the foot", body + FIG, [["Obrazek 1: Popisek dole na strane", 765]]]]) {
+        const own = name === "a note" ? lines : [...lines, ["Posledni veta prace pod obrazkem.", end]], move = own.length - lines.length;
+        await show("literature with " + name + " under it", paper(source + tail), pdfOf([TITLE, [...own, ...list.map(([t, y, s]) => [t, y + 15 * move, s]), ...under, ...foot]]));
+        const shot = [...now().pictures].find(([k]) => k.startsWith("bibliography"))?.[1].pieces[0]; check(shot && shot.to > end + 60 + 15 * move && shot.to < 740, name + ": the picture of the list ends above it: " + shot?.to);
+        check(papers().length === 2 && now().total === 1, name + ": no sheet the PDF does not have: " + [papers().length, now().total]); inPlace(name + " under the literature");
+      }
+    }
+    { // The empty rest of a page: a word only when the PDF has something there. And a text that has grown over its page goes on to a new sheet, the list keeps its own.
+      const list = ["Reference", "KOLAR, Vit, 2020. Chlazeni elektroniky v praxi. Vzorove nakladatelstvi."], alone = lines => lines.map((t, j) => [t, 165 + 20 * j]), short = lines => alone(lines).slice(0, 12), words = () => papers().map(p => p.querySelector(".pdf-sheet-remark")?.dataset.text.replaceAll("\u00a0", " ") ?? ""), tall = () => papers().map(p => Math.round(p.getBoundingClientRect().height / zoom()));
+      const two = paper("\\section{Uvod}\n\n" + LONG(1) + "\n\n" + LONG(3) + "\n\n" + LONG(4)), wrap = t => t.match(/.{1,80}(?: |$)/g).map(l => l.trim()), above = ["1 Uvod", ...wrap(LONG(1))], under = [LONG(3), LONG(4)].flatMap(wrap);
+      await show("a page the PDF leaves empty as well", two, pdfOf([TITLE, alone(above), alone(under)]));
+      check(now().known.some(s => s.page === 3) && words().every(t => !t), "Nothing is said about it: " + words().join("|"));
+      await show("a page with something else under the text", two, pdfOf([TITLE, [...alone(above), ["Popisek ciziho obrazku", 700]], alone(under)]));
+      check(words()[1].startsWith("Zbytek strany je tu prázdný"), "It says why it is empty here: " + words().join("|"));
+      const tableau = "\n\n\\begin{table}[ht]\n\\caption{Nova vysoka}\n\\begin{tabular}{l}\n" + Array.from({ length: 34 }, () => "1 \\\\").join("\n") + "\n\\end{tabular}\n\\end{table}\n\nPosledni veta prace pod tabulkou.\n\n\\end{document}";
+      await show("a table the PDF does not have yet", two.replace("\n\n\\end{document}", () => tableau), pdfOf([TITLE, alone(above), alone(under)]));
+      check(words().some(t => t.startsWith("Obrázek nebo tabulka se sem už nevejde")), "An empty foot says why: " + words().join("|"));
+      await show("a text that grows before the literature", cited, pdf(text1, list));
+      check(papers().length === 3 && pictured("bibliography") === "3", "The list has a page of its own: " + [papers().length, pictured("bibliography")]);
+      const was = text(), at = was.indexOf("\n\n\\bibliographystyle"), more = [5, 6, 7, 8, 9].map(i => "\n\n" + LONG(i)).join("");
+      mode("latex"); await settle(); sourceView.dispatch({ changes: { from: at, insert: more }, userEvent: "input" }); mode("word"); await until(() => layer() && papers().length > 3, "The text goes on to a new sheet"); await settle(300);
+      check(tall().every(h => near(h, 1122.5, 2)) && words().every(t => !t), "No sheet is longer than A4: " + tall() + " " + words().join("|"));
+      check(now().flow.rows[now().placed.order[now().placed.sheets.at(-1).from]].whole, "The list has its own sheet still"); inPlace("a text that has grown");
+      mode("latex"); await settle(); sourceView.dispatch({ changes: { from: at, to: at + more.length }, userEvent: "input" }); mode("word"); await until(() => layer() && papers().length === 3, "Without them it is as before"); await settle(200);
+    }
+    await show("the text right under the title page", paper("Text").replace("\\TitulniStrana\n\nText", "\\TitulniStrana\n" + LONG(1)), pdf(LONG(1).match(/.{1,80}(?: |$)/g).map(l => l.trim())));
+    check(papers().length === 2 && pictured("title") === "1" && lineText(now().placed.sheets[1].from).startsWith("Odstavecb"), "The title page and the page of the text: " + [papers().length, pictured("title")]);
+    await show("literature the PDF does not show", cited, pdf(text1));
+    check(/v posledním PDF jsme tuto část nenašli/.test(notes()) && !/nic vytišt/.test(notes()), "It was not found, and nothing more is claimed: " + notes());
+    commands.lab_sources = sources;
+
+    step = "a paper without a text"; binary = {}; const paperColor = getComputedStyle(papers()[1]).backgroundColor; check(!/, 0\)$|transparent/.test(paperColor), "Paper has a colour: " + paperColor);
+    await open(SETUP + "\\end{document}\n", "tul-semester"); await until(() => papers()?.length === 1, "It has its sheet"); await settle(300);
+    { const sheet = papers()[0], r = sheet?.getBoundingClientRect(), p = page.getBoundingClientRect(); check(r && near(r.height / zoom(), 1122.5, 2) && near(r.width, p.width, 2) && getComputedStyle(sheet).backgroundColor === paperColor && !page.querySelector(".pdf-shot"), "One empty page A4 of the colour of paper: " + [r?.width, r?.height, sheet && getComputedStyle(sheet).backgroundColor]);
+      check($("ws-page").textContent === "Strana 1 z 1", "and the status bar knows it: " + $("ws-page").textContent); }
+    await open(paper("\\section{Uvod}\n\nZkousim psat."), "tul-semester"); await until(() => papers()?.length === 2, "The next paper has its own sheets"); await settle(300); inPlace("after an empty paper");
+    thesis = was;
+  };
+  /** Spaces and items beside formulas: whatever stands on a sheet, the next one begins where it has to. Found by the critic of 26 December. */
+  const besideFormulas = async () => {
+    const was = thesis, SETUP = "\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern,amsmath}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\n\\TitulniStrana\n\n\\section{Uvod}\n\n";
+    const EQ = "\\begin{equation}\ny = \\frac{a}{b}\n\\end{equation}", SHOW = "\\[ y = \\frac{a}{b} \\]", TEXT = LONG(3).slice(0, 260), item = (...x) => "\\begin{itemize}\n" + x.map(t => "\\item " + t).join("\n") + "\n\\item Posledni polozka.\n\\end{itemize}";
+    const end = () => { const p = para("Konec useku"), last = papers().at(-1); return p && (p.dom.getBoundingClientRect().top - last.getBoundingClientRect().top) / zoom(); };
+    const show = async (name, body) => { step = "beside formulas: " + name; binary = {}; await open(SETUP + body + "\n\n\\newpage\nKonec useku stoji zde.\n\n\\end{document}\n", "tul-semester"); await until(() => layer() && para("Konec useku"), "The paper is there"); await settle(250); inPlace(step); return end(); };
+    thesis = false; const start = await show("nothing", "Text.");
+    for (const [name, body] of [["a space behind a formula", EQ + "\n\\vspace{2mm}\n" + TEXT], ["the same with a text above it", TEXT + "\n" + SHOW + "\n\\smallskip\n" + TEXT], ["a space that begins the text behind a formula of an item", item(EQ + "\n\\vspace{5mm}\n" + TEXT)],
+      ["a formula between the lines of an item, a space behind it", item(TEXT + "\n" + EQ + "\n\\smallskip\n" + TEXT)], ["a tall fraction in an item with a formula", item(TEXT + "\n" + EQ + "\n" + TEXT.replace(" ", " $\\dfrac{a}{b}$ "))], ["a tall fraction above the formula", item(TEXT.replace(" ", " $\\dfrac{a}{b}$ ") + "\n" + SHOW + "\n" + TEXT)],
+      ["a list that begins with a formula behind a formula", SHOW + "\n" + item(SHOW + "\nkde je podil obou velicin.")], ["behind a picture", "\\begin{center}\n\\includegraphics[width=5cm]{x.png}\n\\end{center}\n" + item(EQ + "\n" + SHOW + "\nkde je podil obou velicin.")]]) {
+      const at = await show(name, body); check(near(at, start, 0.3), "The next sheet begins at its place: " + (at - start).toFixed(2));
+      // The caret beside a formula that has no line there takes no place either.
+      const list = look.lookParts().map(p => p.view).find(v => v?.dom.querySelector("li")), spots = []; list?.state.doc.descendants((n, p) => { if (n.type.name === "raw") spots.push(p, p + 1); });
+      if (list) { list.focus(); const moved = []; for (const p of new Set(spots)) { list.dispatch(list.state.tr.setSelection(list.state.selection.constructor.near(list.state.doc.resolve(p)))); await settle(40); if (!near(end(), start, 0.3)) moved.push([p, (end() - start).toFixed(2)]); } check(!moved.length, "The caret beside a formula moves nothing: " + moved.join(" | ")); }
+    }
+    binary = {}; thesis = was;
+  };
+  /** Tracked changes beside what is compared with the PDF of the same text: a protected paragraph is shown from it, and no remark says that the text is newer. */
+  const besideChanges = async () => {
+    const was = thesis, LOCKED = "\\begin{center}\n\\small Zdroj: vlastni vypocet\\\\[2mm]\nsazba rocne\n\\end{center}", figure = (words, n) => ["\\begin{figure}[ht]\n\\centering\n\\includegraphics[width=5cm]{x.png}\n\\caption{" + words + "}\n\\end{figure}", "Obrazek " + n + ": " + words.replace(/\\added\[id=(\w+)\]\{(\w+)\}/u, "$2$1")];
+    const PARTS = [["\\section{Uvod}", "1 Uvod"], ["Veta nad obrazky je delsi nez jine vety.", "Veta nad obrazky je delsi nez jine vety."], figure("Prubeh teploty \\added[id=JT]{vody} pri ohrevu", 1), figure("Prubeh tlaku \\added[id=EV]{pary} pri ohrevu", 2),
+      ["Veta nad blokem obsahuje \\added[id=JT]{slovo} a konci hned.", "Veta nad blokem obsahuje slovoJT a konci hned."], [LOCKED, "Zdroj: vlastni vypocet", "sazba rocne"], ["Veta pod blokem obsahuje \\deleted[id=JT]{ne} slovo a konci hned.", "Veta pod blokem obsahuje neJT slovo a konci hned."]];
+    const PAPER = "\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern,graphicx,changes}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\n\\TitulniStrana\n" + PARTS.map(p => p[0]).join("\n\n") + "\n\n\\end{document}\n";
+    step = "beside changes"; thesis = false; binary = { "build/main.pdf": pdfOf([[["SEMESTRALNI PRACE", 200]], PARTS.flatMap(([, ...lines]) => lines).map((t, i) => [t, 165 + 20 * i])]) };
+    await open(PAPER, "tul-semester"); await until(() => now()?.pictures.size > 0, "The PDF is read"); await settle(500);
+    const said = [...blocks.querySelectorAll("[data-pdf-note]")].map(e => e.dataset.pdfNote).filter(t => /novější/.test(t)), card = look.lookParts().find(p => p.source)?.card;
+    check(!said.length, "Captions with tracked changes do not make the PDF older: " + said.join(" | "));
+    check(card?.classList.contains("pdf-pictured") && card.querySelector(".pdf-shot"), "The protected paragraph between two changes is shown from the PDF: " + card?.className);
+    check(text() === PAPER, "The source is as it was"); binary = {}; thesis = was;
+  };
+  /** A heading, a word, a reference and a change far away, with every size of the interface: the browser measures in pixels of the window, scrollTop does not. */
+  const sizeAndPlaces = async () => {
+    const { updateAppearance } = await import("/src/appearance.ts"), was = thesis, ribbon = $("word-toolbar"), box = () => panel.getBoundingClientRect(), lower = () => ribbon.getBoundingClientRect().bottom;
+    const paper = ["\\documentclass[a4paper,12pt]{article}", "\\usepackage[T1]{fontenc}", "\\usepackage{lmodern}", "\\usepackage[czech]{babel}", "\\begin{document}", ...Array.from({ length: 12 }, (_, i) => ["\\section{Oddil " + String.fromCharCode(97 + i) + "}", "", LONG(i) + (i === 9 ? " Hledaneslovo a kapitola~\\ref{kap:chybi} chybí." : ""), "", LONG(i + 12), ""]).flat(), "\\end{document}", ""].join("\n");
+    const holder = start => [...blocks.querySelectorAll(".ProseMirror :is(p,h1,h2,h3,h4)")].find(p => p.textContent.startsWith(start)), top = () => { panel.scrollTop = 0; return settle(120); };
+    const caretSeen = () => { const s = getSelection(), r = s.getRangeAt(0).cloneRange(); if (r.startOffset && r.collapsed && r.startContainer.nodeType === 3) r.setStart(r.startContainer, r.startOffset - 1); const at = (r.getBoundingClientRect().height ? r : (r.startContainer.nodeType === 3 ? r.startContainer.parentElement : r.startContainer.childNodes[r.startOffset] ?? r.startContainer)).getBoundingClientRect(); return [at.top - lower(), box().bottom - at.bottom].map(Math.round); };
+    thesis = false; binary = {}; await input("Emulation.setDeviceMetricsOverride", { width: 1500, height: 900, deviceScaleFactor: 1, mobile: false });
+    for (const [on, ui] of [[true, 1.2], [true, .9], [false, 1.1]]) {
+      step = `going to a place at ${ui * 100} %, look ${on ? "on" : "off"}`;
+      await updateAppearance({ uiScale: ui }); await open(paper, "blank"); await until(() => holder("Oddil l"), "The paper is open"); await settle(300);
+      await lookIs(on);
+      await until(() => holder("Oddil l") && (!on || now()?.placed.sheets.length > 3), "The paper is drawn"); await settle(400);
+      const under = () => Math.max(panel.clientHeight * .28, ribbon.offsetHeight + 24) * ui;
+      await top(); document.dispatchEvent(new CustomEvent("lab-outline", { cancelable: true, detail: { file: "main.tex", rel: "main.tex", line: text().split("\n").findIndex(l => l.includes("{Oddil j}")) + 1, from: text().indexOf("\\section{Oddil j}"), title: "Oddil j", level: 2 } })); await settle(200);
+      { const y = holder("Oddil j").getBoundingClientRect().top - box().top; check(near(y, under(), 4), `The heading stands under the ribbon: ${y.toFixed(1)}, wanted ${under().toFixed(1)}`); }
+      await top(); $("word-find").value = "Hledaneslovo"; $("word-find").dispatchEvent(new Event("input")); $("word-find").focus(); await key("Enter"); await settle(200);
+      { const range = document.createRange(), walk = document.createTreeWalker(holder("Odstavecj"), NodeFilter.SHOW_TEXT); let node; while ((node = walk.nextNode()) && !node.data.includes("Hledaneslovo")); range.setStart(node, node.data.indexOf("Hledaneslovo")); range.setEnd(node, node.data.indexOf("Hledaneslovo") + 12);
+        const y = range.getBoundingClientRect().top, wanted = lower() + (box().bottom - lower()) * .35; check(near(y, wanted, 4), `The found word is in the upper part of the page: ${y.toFixed(1)}, wanted ${wanted.toFixed(1)}`); }
+      await top(); { $("wr-missing").click(); await settle(200); const ref = blocks.querySelector(".lab-ref.missing"); if (ref) { const y = ref.getBoundingClientRect().top - box().top, wanted = panel.clientHeight * .4 * ui; check(near(y, wanted, 4), `The reference to nothing: ${y.toFixed(1)}, wanted ${wanted.toFixed(1)}`); } else check(false, "A reference to nothing is drawn"); }
+      { const p = holder("Odstavecj"), view = look.lookParts().find(x => x.view?.dom.contains(p))?.view, before = text(); check(view, "The text can be edited"); if (view) {
+        const pos = view.posAtDOM(p, 0); view.focus(); view.dispatch(view.state.tr.insertText("x", pos + 3)); await settle(300); await top(); await key("z", 2); await settle(500);
+        const r = caretSeen(); check(text() === before && r[0] >= -1 && r[1] >= -1, "Undo is seen: " + r);
+        // A long text copied on the page: the caret behind it is on the screen.
+        const data = new DataTransfer(), q = holder("Odstaveca"), v = look.lookParts().find(x => x.view?.dom.contains(q)).view, choose = (from, to) => v.dispatch(v.state.tr.setSelection(v.state.selection.constructor.create(v.state.doc, from, to)));
+        v.focus(); choose(v.posAtDOM(q, 0), v.state.doc.content.size - 1); v.dom.dispatchEvent(new ClipboardEvent("copy", { clipboardData: data, bubbles: true, cancelable: true })); await top(); { const at = v.posAtDOM(q, 0) + v.state.doc.resolve(v.posAtDOM(q, 0)).parent.content.size; choose(at, at); }
+        v.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })); await settle(500);
+        const s = caretSeen(); check(text() !== before && s[0] >= -1 && s[1] >= -1, "The end of a pasted text is seen: " + s); } }
+    }
+    for (const ui of [1.1, 1.25]) {
+      step = "menus and the panel of the check at " + Math.round(ui * 100) + " %"; await updateAppearance({ uiScale: ui }); await settle(300);
+      const ref = blocks.querySelector(".lab-ref"); ref.scrollIntoView({ block: "center" }); await settle(150); const r = ref.getBoundingClientRect(); await click(r.left + r.width / 2, r.top + r.height / 2); await settle(150);
+      const menu = $("wr-menu").getBoundingClientRect(); check(menu.height > 20 && near(menu.left, r.left, 3) && near(menu.top, r.bottom + 4 * ui, 3), "The menu of a reference stands under it: " + [menu.left, menu.top, r.left, r.bottom].map(Math.round)); await key("Escape");
+      { const { openContextMenu } = await import("/src/menubar.ts"), title = document.querySelector(".menu-title").getBoundingClientRect(), box = () => document.querySelector(".menu")?.getBoundingClientRect() ?? { left: -1, top: -1 };
+        openContextMenu(700, 500, ["-"]); await settle(300); check(near(box().left, 700, 3) && near(box().top, 500, 3), "A menu of the right button opens at the pointer: " + [box().left, box().top].map(Math.round)); await key("Escape"); document.querySelector(".menu")?.remove();
+        await click(title.left + 5, title.top + 5); await settle(150); check(near(box().left, title.left, 3) && box().top >= title.bottom - 2 && box().top <= title.bottom + 8, "A menu of the bar opens under its name: " + [box().left, box().top, title.left, title.bottom].map(Math.round)); await key("Escape"); await key("Escape"); }
+      $("rb-tab-review").click(); $("wv-check").click(); await until(() => $("thesis-check") && !$("thesis-check").hidden, "The panel opens"); await settle(500);
+      for (const height of [900, 740]) { await input("Emulation.setDeviceMetricsOverride", { width: 1500, height, deviceScaleFactor: 1, mobile: false }); await settle(400);
+        const side = $("thesis-check").getBoundingClientRect(), last = Math.max(...[...$("thesis-check").querySelectorAll("button")].filter(b => !b.closest(".tc-list,.tc-body,details")).map(b => b.getBoundingClientRect().bottom)), bar = $("ws-words").parentElement.getBoundingClientRect();
+        check(near(side.top, lower() + 8 * ui, 4) && bar.height > 0 && side.bottom <= bar.top + 1 && last <= side.bottom + 1 && last > side.top, "It stands under the ribbon and over the status bar with all its buttons, height " + height + ": " + [side.top, lower(), side.bottom, bar.top, last].map(Math.round)); }
+      await input("Emulation.setDeviceMetricsOverride", { width: 1500, height: 900, deviceScaleFactor: 1, mobile: false }); $("thesis-check").querySelector(".tc-close").click(); $("rb-tab-home").click(); await settle(300);
+    }
+    step = "the PDF beside the source at 125 %"; // The same fault stood in its pane.
+    { const preview = await import("/src/preview.ts"); compiled = pdfOf(Array.from({ length: 9 }, (_, k) => Array.from({ length: 30 }, (_, i) => [k === 7 && i === 14 ? "Tady je hledaneslovovpdf uprostred." : "Radek " + (k + 1) + "." + (i + 1), 100 + 20 * i])));
+      await compileNow(); mode("latex"); await until(() => document.querySelectorAll(".pdf-page").length === 9, "The PDF is shown"); await settle(700);
+      const page8 = document.querySelector('.pdf-page[data-page="8"]'), scroll = (() => { let e = page8; while (e && !/auto|scroll/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e; })(), inPane = el => { const r = el?.getBoundingClientRect(), p = scroll.getBoundingClientRect(); return !!r && r.top > p.top && r.bottom < p.bottom; };
+      scroll.scrollTop = 0; await settle(100); $("pdf-find").value = "hledaneslovovpdf"; $("pdf-find").dispatchEvent(new Event("input", { bubbles: true })); await until(() => document.querySelector(".pdf-find-mark.current"), "The word is found"); await settle(200);
+      check(inPane(document.querySelector(".pdf-find-mark.current")), "The word found in the PDF is seen"); check($("pdf-page-label").textContent === "Strana 8 z 9", "and the label names its page: " + $("pdf-page-label").textContent);
+      commands.synctex_view = () => ({ page: 8, x: 100, y: 380, width: 200, height: 12 }); scroll.scrollTop = 0; await settle(100); await preview.showInPdf(); await settle(150); check(inPane(document.querySelector(".pdf-mark")), "The place of the caret in the PDF is seen: " + $("pdf-page-label").textContent);
+      $("pdf-find").value = ""; $("pdf-find").dispatchEvent(new Event("input", { bubbles: true })); delete commands.synctex_view; mode("word"); await settle(300); binary = {}; }
+    await updateAppearance({ uiScale: 1 }); await lookIs(true); thesis = was;
+    await input("Emulation.setDeviceMetricsOverride", { width: 1300, height: 1000, deviceScaleFactor: 1, mobile: false });
+  };
+  /** The ribbon, the caret under it, undo, Další and the panel of the check: found by the testers of 25 December, with the look on and off. */
+  const ribbonAndCaret = async () => {
+    const paper = ["\\documentclass[a4paper,12pt]{article}", "\\usepackage[T1]{fontenc}", "\\usepackage{lmodern}", "\\usepackage[czech]{babel}", "\\usepackage{changes}", "\\begin{document}", "\\section{Uvod}", "",
+      ...Array.from({ length: 12 }, (_, i) => [LONG(i) + (i === 4 ? " Pak \\deleted{stare}, \\added{nove}, \\replaced{jine}{puvodni} a\\comment{Doplnit.} konec." : i === 7 ? " Je tu \\added{navic} slovo." : ""), ""]).flat(), "\\end{document}", ""].join("\n");
+    const ribbon = $("word-toolbar"), lower = () => ribbon.getBoundingClientRect().bottom;
+    const press = async id => { const r = $(id).getBoundingClientRect(); await click(r.left + r.width / 2, r.top + r.height / 2); }, inText = () => document.activeElement?.classList.contains("ProseMirror") ?? false;
+    const place = start => { let at = -1; const holder = [...blocks.querySelectorAll(".ProseMirror p")].find(p => p.textContent.startsWith(start)), range = document.createRange(), walk = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT); at = walk.nextNode(); range.setStart(at, start.length); range.collapse(true); return range; };
+    const caretTo = async start => { panel.scrollTop += place(start).getBoundingClientRect().top - lower() - 60; await settle(150); const r = place(start).getBoundingClientRect(); await click(r.left, r.top + r.height / 2); await settle(120); check(inText(), "A click into the text"); };
+    const caret = () => { const s = getSelection(); if (!s.rangeCount) return null; const r = s.getRangeAt(0).cloneRange(); if (r.startOffset && r.collapsed) r.setStart(r.startContainer, r.startOffset - 1); return r.getBoundingClientRect(); };
+    const seen = () => { const r = caret(); return !!r && r.height > 0 && r.top >= lower() - 1 && r.bottom <= panel.getBoundingClientRect().bottom + 1; };
+    const was = thesis; thesis = false; binary = {};
+    $("ux-scale").value = "fit"; $("ux-scale").dispatchEvent(new Event("change"));
+    for (const on of [true, false]) {
+      const where = on ? "look on" : "look off";
+      await input("Emulation.setDeviceMetricsOverride", { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+      await open(paper, "blank"); await until(() => blocks.querySelectorAll(".ProseMirror p").length > 10, where + ": the paper is open"); await settle(400);
+      await lookIs(on);
+      await until(() => blocks.querySelectorAll(".ProseMirror p").length > 10 && (!on || now()?.placed.sheets.length > 2), where + ": the paper is drawn"); await settle(400);
+      check(page.classList.contains("lab-pdf") === on, where);
+
+      step = "the undo button, " + where;
+      for (const id of ["word-undo", "ws-undo"]) {
+        const before = text(); await caretTo("Odstavecb"); await key("q"); await settle(500); check(text() !== before, "A letter is typed");
+        await press(id); await settle(400); check(text() === before && inText(), id + " takes it back and the caret stays in the text: " + document.activeElement?.id);
+        await key("w"); await settle(200); check(text().includes("Odstavecbw"), "The next letter goes to its place"); await key("z", 2); await settle(400); check(text() === before, "and Ctrl+Z works");
+      }
+      await press("rb-tab-insert"); check(inText(), "A chosen card of the ribbon leaves the caret in the text"); await press("rb-tab-home");
+
+      step = "the caret under the ribbon, " + where;
+      await caretTo("Odstavecd"); let hidden = 0;
+      for (let i = 0; i < 16; i++) { await key("ArrowUp"); if (!seen()) hidden++;}
+      check(!hidden, "The caret going up is never behind the ribbon: " + hidden + " of 16");
+      await key("PageUp"); await settle(150); check(seen(), "nor after PageUp"); await key("Home", 2); await settle(150); check(seen(), "nor after Ctrl+Home");
+
+      step = "PageDown and PageUp, " + where;
+      if (on) for (const [scale, wide] of [["1", 1366], ["fit", 1093], ["1.5", 1366]]) {
+        await input("Emulation.setDeviceMetricsOverride", { width: wide, height: 768, deviceScaleFactor: 1, mobile: false }); $("ux-scale").value = scale; $("ux-scale").dispatchEvent(new Event("change")); await settle(400);
+        await caretTo("Odstaveca"); const high = panel.getBoundingClientRect().bottom - lower(), lost = [], steps = [], ends = () => { const s = getSelection(); return s.focusNode.parentElement.closest("p")?.textContent.slice(0, 9); };
+        for (let i = 0; i < 5; i++) { const y = panel.scrollTop, c = caret().top; await key("PageDown"); await settle(120); if (!seen()) lost.push("down " + i); steps.push(Math.round(panel.scrollTop - y)); }
+        check(!lost.length && steps[0] > high * .7 && steps[0] < high, `At ${scale} the caret goes with the page: ${lost}, ${steps} of ${high.toFixed(0)}`);
+        for (let i = 0; i < 40 && panel.scrollTop + panel.clientHeight < panel.scrollHeight - 2; i++) await key("PageDown");
+        await key("PageDown"); await settle(120); check(seen() && ends() === "Odstavecl", "The end of the paper: " + ends());
+        { const y = panel.scrollTop; await key("PageDown", 0, 3); await settle(120); check(seen() && panel.scrollTop === y, "There it rests: " + [y, panel.scrollTop]); }
+        const before = text(); await key("x"); await settle(300); check(seen() && text() !== before, "What is typed there is seen"); await key("z", 2); await settle(300);
+        for (let i = 0; i < 40 && panel.scrollTop > 0; i++) { await key("PageUp"); await settle(60); if (!seen()) lost.push("up " + i); }
+        await key("PageUp"); await settle(120); check(!lost.length && seen() && !!getSelection().focusNode.parentElement.closest("h2,h1,p"), "and back to its beginning: " + lost);
+      }
+      await input("Emulation.setDeviceMetricsOverride", { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false }); $("ux-scale").value = "fit"; $("ux-scale").dispatchEvent(new Event("change")); await settle(300);
+
+      step = "undo goes to its place, " + where;
+      { const before = text(); await caretTo("Odstavech"); await key("q"); await settle(400); panel.scrollTop = 0; await settle(100); await key("z", 2); await settle(500); check(text() === before && seen(), "Undo shows what it changed");
+        panel.scrollTop = 0; await settle(100); await key("y", 2); await settle(500); check(text().includes("Odstavechq") && seen(), "and so does redo");
+        await caretTo("Odstavecb"); await key("z", 2); await settle(500); check(text() === before && seen() && caret().top > 0 && getSelection().focusNode.parentElement.closest("p").textContent.startsWith("Odstavech"), "The caret goes to a change made elsewhere"); }
+
+      step = "Další, " + where;
+      { await caretTo("Odstaveca"); const all = blocks.querySelectorAll(".lab-rev").length, titles = []; await press("rb-tab-review");
+        for (let i = 0; i <= all; i++) { await press("wv-next"); await settle(120); titles.push($("lab-projection-note").textContent); }
+        check(all >= 5 && titles.slice(0, all).join("|") === [...blocks.querySelectorAll(".lab-rev")].map(e => e.title || "Komentář nebo změna").join("|") && titles[all] === titles[0], "Every change is shown once, then the first one again: " + titles.join("|")); }
+
+      step = "the panel of the check, " + where;
+      { await caretTo("Odstavecc"); const y = () => { const r = place("Odstavecc").startContainer.parentElement.closest("p").getBoundingClientRect(); return r.top; };
+        const right = () => { let far = 0; const range = document.createRange(); for (const p of blocks.querySelectorAll(".ProseMirror p")) { range.selectNodeContents(p); for (const r of range.getClientRects()) far = Math.max(far, r.right); } return page.getBoundingClientRect().right - far; };
+        const y0 = y(); await press("wv-check"); await until(() => !$("thesis-check")?.hidden, "It opens"); await settle(500);
+        const side = $("thesis-check").getBoundingClientRect();
+        check(right() > 20 && page.getBoundingClientRect().right <= side.left, "The text stays on the sheet and the sheet beside the panel: " + [right(), page.getBoundingClientRect().right, side.left].map(Math.round));
+        if (on) { check(zoom() < 0.95 && near(papers()[0].getBoundingClientRect().width, page.getBoundingClientRect().width, 2), "The whole page is smaller: " + zoom()); check(near(y(), y0, 60), "and the reader stays at the same text: " + [y0, y()].map(Math.round)); inPlace("beside the panel"); }
+        $("thesis-check").querySelector(".tc-close").click(); await settle(500); check(!on || zoom() > 0.99 && near(y(), y0, 6), "Closed, all is as before: " + [zoom(), y0, y()]); await press("rb-tab-home"); }
+
+      step = "a picture, " + where;
+      { commands.lab_import_image = () => "obrazky/novy.png"; const before = text(); await caretTo("Odstavecc"); await press("rb-tab-insert"); await press("wi-figure"); await window.__labImportImage("C:/novy.png"); $("wi-ok").click(); await settle(500);
+        check(text().includes("\\usepackage{changes}\n\\usepackage{graphicx}\n\\begin{document}") && text().includes("{obrazky/novy.png}"), "The main file gets graphicx with the first picture");
+        $("word-undo").click(); await settle(400); check(text() === before, "in one step of undo"); delete commands.lab_import_image; await press("rb-tab-home"); }
+
+      step = "Tab, " + where;
+      { const before = text(); await caretTo("Odstavecc"); await key("Tab"); check(inText() && text() === before && /Esc/.test($("lab-projection-note").textContent), "Tab stays in the text and says why: " + $("lab-projection-note").textContent);
+        await key("Tab", 8); check(inText(), "Shift+Tab too"); await key("Escape"); await key("Tab"); check(!inText() && text() === before, "Esc and Tab leave it: " + document.activeElement?.className); }
+      if (!on) continue;
+
+      step = "the page in the status bar";
+      await input("Emulation.setDeviceMetricsOverride", { width: 1093, height: 614, deviceScaleFactor: 1, mobile: false }); await settle(400);
+      for (const k of [1, 2]) { panel.scrollTop += page.getBoundingClientRect().top + now().placed.sheets[k].top * zoom() - lower() - 4; await settle(200); check($("ws-page").textContent.startsWith("Strana " + (k + 1) + " z"), "Only sheet " + (k + 1) + " is seen: " + $("ws-page").textContent); }
+    }
+    await lookIs(true);
+    thesis = was;
+
+    step = "the frame of a finding on the front pages";
+    await input("Emulation.setDeviceMetricsOverride", { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+    await open(MAIN.replace("\\ThesisStart{male}", "% TODO: overte uvodni listy\n\\ThesisStart{male}").replace("\\documentclass", "% TODO: potvrdte fakultu\n\\documentclass")); await until(() => now()?.placed.sheets.length > 6, "The thesis is drawn"); await settle(400);
+    const reveal = async words => { document.dispatchEvent(new CustomEvent("lab-reveal", { cancelable: true, detail: { file: "main.tex", line: text().split("\n").findIndex(l => l.includes(words)) + 1, col: 0 } })); await settle(150); const f = page.querySelector(".lab-flash"); return f && [f.className, Math.round(f.getBoundingClientRect().height), getComputedStyle(f).opacity]; };
+    for (const words of ["potvrdte fakultu", "overte uvodni"]) { const f = await reveal(words); check(f && f[0].includes("lab-paper-chip") && f[1] > 8 && f[1] < 60 && f[2] === "1", words + ": the label is framed, not the pages: " + f); }
+    await input("Emulation.setDeviceMetricsOverride", { width: 1300, height: 1000, deviceScaleFactor: 1, mobile: false });
+  };
+  /** What the critic of the merged night found on 25 December: changes in captions, a change over two sheets, going to a label under its heading, a paper in two files. */
+  const mergedNight = async () => {
+    const was = thesis, ribbon = $("word-toolbar"), lower = () => ribbon.getBoundingClientRect().bottom, note = () => $("lab-projection-note").textContent;
+    const CAP = "\\caption{Zavislost pruhybu\\added[id=JN]{ navic} na zatizeni}", HEADS = ["\\documentclass[a4paper,12pt]{article}", "\\usepackage[T1]{fontenc}", "\\usepackage{lmodern}", "\\usepackage[czech]{babel}", "\\usepackage{graphicx}", "\\usepackage{changes}", "\\definechangesauthor[name=Jan Novak]{JN}", "\\begin{document}"];
+    const paper = [...HEADS, "\\section{Uvod}", "", LONG(0) + " Pak \\added[id=JN]{nove slovo v odstavci} konec.", "", LONG(1), "", "\\begin{figure}[ht]", "\\centering", "\\includegraphics[width=5cm]{x.png}", CAP, "\\end{figure}", "", LONG(2) + " Viz kapitola~\\ref{kap:dalsi} dale.", "", "\\section{Dalsi oddil}", "\\label{kap:dalsi}", "", LONG(3), "", LONG(10), "", LONG(4) + " \\added[id=JN]{Zacatek dlouhe zmeny " + LONG(5) + "}", "", ...[6, 7, 8, 9].flatMap(i => [LONG(i), ""]), "\\end{document}", ""].join("\n");
+    const next = async words => { for (let i = 0; i < 8; i++) { $("wv-next").click(); await settle(250); if (words()) return true; } return false; }, long = () => [...blocks.querySelectorAll(".lab-rev")].find(e => e.textContent.startsWith("Zacatek dlouhe"));
+    thesis = false; binary = {}; await input("Emulation.setDeviceMetricsOverride", { width: 1500, height: 900, deviceScaleFactor: 1, mobile: false });
+    for (const on of [true, false]) {
+      const where = on ? "look on" : "look off"; step = "a tracked change in a caption, " + where;
+      await open(paper, "blank"); await until(() => blocks.querySelector(".lab-cap-rich .lab-rev"), "The caption is drawn"); await settle(300);
+      await lookIs(on); await until(() => blocks.querySelector(".lab-cap-rich .lab-rev") && (!on || now()?.placed.sheets.length > 1), "The paper is drawn"); await settle(400);
+      const inCaption = () => !!document.activeElement?.closest(".lab-cap-rich");
+      for (const [id, done] of [["wv-reject", CAP.replace("\\added[id=JN]{ navic}", "")], ["wv-accept", CAP.replace("\\added[id=JN]{ navic}", " navic")]]) {
+        check(await next(inCaption), "Další puts the caret into the caption"); check(!$(id).disabled, id + " is on"); $(id).click(); await settle(500);
+        check(text() === paper.replace(CAP, done), id + " settles just that change: " + text().slice(text().indexOf("\\caption"), text().indexOf("\\end{figure}"))); check(/^Změna (?:odmítnuta|přijata)|změn/i.test(note()), "and says so: " + note());
+        document.activeElement?.blur(); $("word-undo").click(); await settle(500); check(text() === paper, "One step of undo gives it back");
+      }
+      // Without Další: the caret in the change of a caption is enough.
+      { const mark = blocks.querySelector(".lab-cap-rich .lab-rev"); mark.scrollIntoView({ block: "center" }); await settle(200); const r = mark.getBoundingClientRect(); await click(r.left + r.width / 2, r.top + r.height / 2); await settle(300); check(inCaption() && !$("wv-reject").disabled && !$("wv-accept").disabled, "A click into the change turns the buttons on"); }
+      { const p = [...blocks.querySelectorAll(".ProseMirror p")].find(p => p.textContent.startsWith("Odstavecb")); p.scrollIntoView({ block: "center" }); await settle(150); const r = p.getBoundingClientRect(); await click(r.left + 60, r.top + 8); await settle(200); check($("wv-reject").disabled && $("wv-accept").disabled, "and a text without a change turns them off"); }
+
+      step = "Další at a change over two sheets, " + where;
+      const high = height => input("Emulation.setDeviceMetricsOverride", { width: 1500, height, deviceScaleFactor: 1, mobile: false }).then(() => settle(400));
+      await high(600); check(await next(() => long().getAnimations().length > 0), "It is reached");
+      if (on) { const all = [...long().getClientRects()]; check(all.some((r, i) => i && r.top - all[i - 1].bottom > 60), "It goes on over the edge of a sheet: " + [...all, ...papers().map(p => p.getBoundingClientRect())].map(r => Math.round(r.top))); }
+      { const r = long().getClientRects()[0]; check(r.top >= lower() - 1 && r.bottom <= panel.getBoundingClientRect().bottom, "Its beginning is seen: " + [r.top, lower()].map(Math.round)); } await high(900);
+
+      step = "a label on the line under its heading, " + where;
+      { const ref = blocks.querySelector(".lab-ref"); ref.scrollIntoView({ block: "center" }); await settle(200); const r = ref.getBoundingClientRect(); await click(r.left + r.width / 2, r.top + r.height / 2); await settle(200); const s = panel.scrollTop; $("wr-menu").querySelector("button").click(); await settle(500);
+        const h = [...blocks.querySelectorAll("h1,h2,h3")].find(h => h.textContent.includes("Dalsi oddil")).getBoundingClientRect(); check(h.top >= lower() - 1 && h.top < lower() + 260 && !/chráněném/.test(note()), "The heading is on the screen: " + [h.top, lower(), s, panel.scrollTop].map(Math.round) + " " + note()); }
+
+      step = "changes are tracked, " + where;
+      { $("wv-track").click(); await settle(400); if ($("wv-track-name")) { $("wv-track-name").value = "Jana Nova"; $("wv-track-name").dispatchEvent(new Event("input", { bubbles: true })); $("wi-ok").click(); await settle(700); } const from = text();
+        check($("wv-track").getAttribute("aria-pressed") === "true", "Tracking is on: " + note());
+        const p = [...blocks.querySelectorAll(".ProseMirror p")].find(p => p.textContent.startsWith("Odstavecb")); p.scrollIntoView({ block: "center" }); await settle(150); let r = p.getBoundingClientRect(); await click(r.left + 60, r.top + 8); $("rb-tab-insert").click();
+        for (const id of ["wi-footnote", "wi-figure", "wi-equation", "wi-table"]) { $("lab-projection-note").textContent = ""; $(id).click(); await settle(200); check(!document.querySelector("dialog[open],.wi-popup:not([hidden])") && /sledování změn/i.test(note()), id + " says at once that it cannot be: " + note()); document.querySelector("dialog[open] #wi-cancel")?.click(); }
+        $("rb-tab-home").click(); check(text() === from, "Nothing was written");
+        const cap = [...blocks.querySelectorAll(".lab-cap-rich .ProseMirror")][0]; cap.scrollIntoView({ block: "center" }); await settle(150); r = cap.getBoundingClientRect(); await click(r.left + 8, r.top + r.height / 2); await key("End"); await key("x"); cap.blur(); await settle(700);
+        check(/\\caption\{[^\n]*zatizeni\\added\[id=[^\]]+\]\{x\}\}/.test(text()), "A letter in a caption is a tracked change: " + text().slice(text().indexOf("\\caption"), text().indexOf("\\end{figure}"))); check(!/neoznačí/.test(note()), "and nobody says that it is not: " + note());
+        for (let i = 0; i < 4 && text() !== from; i++) { $("word-undo").click(); await settle(400); } $("rb-tab-review").click(); $("wv-track").click(); await settle(300); $("rb-tab-home").click(); }
+    }
+    await lookIs(true);
+
+    step = "figures of a chapter in another file";
+    { const analyze = commands.lab_analyze, [a, b, c, d] = [0, 6, 7, 8].map(LONG), part = [b, "", "\\begin{figure}[ht]", "\\centering", "\\includegraphics[width=5cm]{x.png}", "\\caption{Obrazek z druheho souboru}", "\\end{figure}", "", c, ""].join("\n"), main = [...HEADS, "\\section{Uvod}", "", a, "", "\\input{druhy}", "", d, "", "\\end{document}", ""].join("\n");
+      commands.lab_analyze = args => ({ ...analyze(args), files: [{ rel: "druhy.tex", text: part, problem: null }] });
+      const cut = t => t.match(/.{1,80}(?: |$)/g).map(l => l.trim()), page1 = ["1 Uvod", ...[a, b, c].flatMap(cut)], page2 = ["Obrazek 1: Obrazek z druheho souboru", ...cut(d)];
+      binary = { "build/main.pdf": pdfOf([page1, page2].map((lines, k) => [...lines.map((t, j) => [t, 90 + 15 * j + (k && j ? 20 : 0)]), [String(k + 1), 780]])) };
+      await open(main, "blank"); await until(() => blocks.querySelector(".lab-cap-locked"), "The other file is only shown"); await until(() => now()?.known.length > 0, "The PDF is read"); await settle(500);
+      const cap = blocks.querySelector(".lab-cap-locked"); check(cap && paperOf(cap) === 1 && papers().length === 2, "The figure stands on the page of the PDF: " + [cap && paperOf(cap), papers().length]);
+      commands.lab_analyze = analyze; binary = {}; }
+    thesis = was; await input("Emulation.setDeviceMetricsOverride", { width: 1300, height: 1000, deviceScaleFactor: 1, mobile: false });
+  };
+  /** What stands above and under a figure or a table by its kind: the differences are those of real PDFs (tests/pdf-look.test.mjs has the numbers of [H] and of a long table). */
+  const floatDistances = async () => {
+    const was = thesis; thesis = false; binary = {};
+    const head = "\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern}\n\\usepackage{tul-semestralni}\n\\usepackage{float}\n\\Fakulta{TUL}\n\\begin{document}\n\\section{Hlava}\n\n";
+    const gaps = async (what, { ask = "h!", cap = "\\caption{Popisek}", above = "Prvky textu.\n\n", below = "\n\nPrvky pod nim." } = {}) => {
+      step = "distances of a figure: " + what; await open(head + above + "\\begin{figure}[" + ask + "]\n\\centering\n\\includegraphics{x.png}\n" + cap + "\n\\end{figure}" + below + "\n\n\\end{document}\n", "tul-semester");
+      await until(() => now()?.flow.rows.some((_, k) => look.lookParts()[now().flow.part[k]]?.kind === "float"), "The figure is there"); await settle(250);
+      const n = now(), { rows, part } = n.flow, i = rows.findIndex((_, k) => look.lookParts()[part[k]].kind === "float"), at = k => n.placed.tops[k];
+      inPlace(step); return [at(i) - at(i - 1) - rows[i - 1].tall, i + 1 < rows.length ? at(i + 1) - at(i) - rows[i].tall : 0].map(x => x / PX);
+    };
+    const free = await gaps("[h]"), differ = async (what, options, up, down, than = free) => { const got = await gaps(what, options); check(near(got[0] - than[0], up, .15) && near(got[1] - than[1], down, .15), `${(got[0] - than[0]).toFixed(2)} above and ${(got[1] - than[1]).toFixed(2)} under it, in the PDF ${up} and ${down}`); return got; };
+    await differ("[H]", { ask: "H" }, 1, 8.33);
+    await differ("written into the text without empty lines", { above: "Prvky textu.\n", below: "\n\nPrvky pod nim." }, 0, 6);
+    await differ("a caption without a letter that hangs down", { cap: "\\caption{Schema}" }, 0, -2.33);
+    await differ("no caption", { cap: "" }, 0, 4.35 - 2.33);
+    const under = await gaps("under a heading", { above: "" }), low = .1945 * look.pageLookNow().headings[0].size;
+    await differ("under a heading with a letter that hangs down", { above: "\\section{Prvky}\n\n" }, low, -low, under);
+    const heading = "\n\n\\section{Hlava}\n\nDal.", list = "\n\n\\begin{itemize}\n\\item Prvky\n\\end{itemize}";
+    await differ("[H] above a heading", { ask: "H", below: heading }, 1, 2.33 - 8, await gaps("[h] above a heading", { below: heading }));
+    await differ("[H] above a list", { ask: "H", below: list }, 1, 2.33 - 8, await gaps("[h] above a list", { below: list }));
+    thesis = was;
+  };
+  /** A table outside of a float is one large letter on its line: the distances are those of TeX (\\showlists), the letters 8.27 pt high and 2.33 pt deep. */
+  const freeTables = async () => {
+    const was = thesis; thesis = false; step = "tables outside of floats";
+    const table = name => "\\begin{tabular}{|l|r|}\n\\hline\nVeličina " + name + " & Hodnota \\\\\n\\hline\nTeplota & 21 \\\\\n\\hline\n\\end{tabular}\n", centre = name => "\\begin{center}\n" + table(name) + "\\end{center}\n";
+    const written = "\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\n\\TitulniStrana\n\\section{Tabulky}\nHorní typ prvky.\n\n" + centre("A") + "\nDruhý typ prvky.\n" + centre("B") + "Třetí typ prvky.\n\n" + table("C") + "\nKonec typu.\n\\end{document}\n";
+    const y = start => { const walk = document.createTreeWalker(blocks, NodeFilter.SHOW_TEXT); for (let t = walk.nextNode(); t; t = walk.nextNode()) if (t.data.startsWith(start)) { const r = document.createRange(); r.setStart(t, 0); r.setEnd(t, 3); return (r.getBoundingClientRect().top - page.getBoundingClientRect().top) / zoom() / PX; } return NaN; };
+    await open(written, "tul-semester"); await until(() => now()?.flow.rows.length > 7 && blocks.querySelectorAll("table").length === 3, "The tables are drawn"); await settle(500);
+    const [a, b, c] = [...blocks.querySelectorAll("table")], high = t => t.getBoundingClientRect().height / zoom() / PX, left = t => (t.getBoundingClientRect().left - para("Horní").dom.getBoundingClientRect().left) / zoom() / PX, body = look.pageLookNow().page.textWidth;
+    // \topsep 10, with an empty line above it \partopsep 3 more, \parskip 6 and \lineskip 1; under it the same and the height of the letters.
+    check(near(y("Druhý") - y("Horní"), 2.33 + 13 + 6 + 1 + high(a) + 13 + 6 + 1 + 8.27, .3), `In center: ${y("Druhý") - y("Horní")}, ${50.6 + high(a)}`);
+    check(near(y("Třetí") - y("Druhý"), 2.33 + 10 + 6 + 1 + high(b) + 10 + 6 + 1 + 8.27, .3), `Without empty lines: ${y("Třetí") - y("Druhý")}, ${44.6 + high(b)}`);
+    check(near(y("Konec") - y("Třetí"), 2.33 + 6 + 1 + high(c) + 6 + 1 + 8.27, .3), `In the text: ${y("Konec") - y("Třetí")}, ${24.6 + high(c)}`);
+    check(near(left(a) + a.getBoundingClientRect().width / zoom() / PX / 2, body / 2, .5) && near(left(c), look.pageLookNow().body.indent, .5), `One in the middle, one where the paragraph begins: ${left(a)}, ${left(c)}`);
+    check(sourceView.state.doc.toString() === written, "The source is as it was"); inPlace(step);
+    thesis = was;
+  };
+  /** A figure in an item of a list: one LaTeX places stands small in the margin and takes nothing in the text, one with [H] is there as large as in the PDF. */
+  const floatsInItems = async () => {
+    const was = thesis; thesis = false; step = "figures inside a list";
+    const canvas = Object.assign(document.createElement("canvas"), { width: 200, height: 100 }); canvas.getContext("2d").fillRect(0, 0, 200, 100);
+    const png = [...new Uint8Array(await new Promise(done => canvas.toBlob(async b => done(await b.arrayBuffer()))))]; binary = {}; commands.lab_project_image = () => ({ rel: "x.png", data: png });
+    const figure = ask => "\\begin{figure}[" + ask + "]\n\\centering\n\\includegraphics[width=100pt]{x.png}\n\\caption{Schema}\n\\end{figure}\n", source = (...figures) => "\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern}\n\\usepackage{tul-semestralni}\n\\usepackage{float}\n\\usepackage{graphicx}\n\\Fakulta{TUL}\n\\begin{document}\nText nad ním.\n\n\\begin{enumerate}\n\\item Horní bod.\n" + figures[0] + "\\item Další bod.\n" + figures[1] + "\\item Konec bodů.\n\\end{enumerate}\n\nText za ním.\n\n\\end{document}\n";
+    const y = start => { const walk = document.createTreeWalker(blocks, NodeFilter.SHOW_TEXT); for (let t = walk.nextNode(); t; t = walk.nextNode()) if (t.data.startsWith(start)) { const r = document.createRange(); r.setStart(t, 0); r.setEnd(t, 3); return (r.getBoundingClientRect().top - page.getBoundingClientRect().top) / zoom() / PX; } return NaN; };
+    const show = async (...figures) => { await open(source(...figures), "tul-semester"); await until(() => now()?.flow.rows.length > 4 && (!figures[0] || blocks.querySelector(".pdf-float-in")) && (!figures[1] || blocks.querySelector(".pdf-figure-in")), "The list is drawn"); await settle(500); };
+    await show("", ""); const plain = [y("Další") - y("Horní"), y("Konec") - y("Další"), y("Text za") - y("Konec")];
+    const written = source(figure("htbp"), figure("H")); await show(figure("htbp"), figure("H"));
+    const small = blocks.querySelector(".pdf-float-in"), large = blocks.querySelector(".pdf-figure-in"), text = blocks.querySelector(".ProseMirror ol,.ProseMirror ul").getBoundingClientRect(), b = small.getBoundingClientRect(), { figure: down } = look.pageLookNow().captions;
+    check(small.textContent.includes("Obrázek: Schema") && !/width|\[/u.test(small.innerText) && small.querySelector("img:not([hidden])")?.naturalWidth === 200, "A box with the picture and its caption: " + small.innerText);
+    check(b.right < para("Text nad").dom.getBoundingClientRect().left && b.left >= page.getBoundingClientRect().left && b.right < text.left + 1, `It stands in the margin: ${b.left.toFixed(0)} to ${b.right.toFixed(0)}, the text begins at ${para("Text nad").dom.getBoundingClientRect().left.toFixed(0)}`);
+    check(near(y("Další") - y("Horní"), plain[0], .1), `The text goes on as if it were not there: ${y("Další") - y("Horní")}, ${plain[0]}`);
+    // \\intextsep 14 above and under it, \\lineskip 1, the picture 50, its caption, \\parsep 5 and a line 14.5.
+    check(near(y("Konec") - y("Další"), 1 + 14 + 50 + down + 14 + 5 + 14.5, .3), `With [H] it takes its place: ${y("Konec") - y("Další")}, ${98.5 + down}`);
+    const img = large.querySelector("img").getBoundingClientRect(); check(near(img.width / zoom() / PX, 100, .5) && near(img.height / zoom() / PX, 50, .5), "as large as in the PDF: " + img.width / zoom() / PX);
+    check(near(y("Text za") - y("Konec"), plain[2], .1), "and under the list nothing moves"); inPlace(step);
+    check(sourceView.state.doc.toString() === written, "The source is as it was");
+    thesis = was; delete commands.lab_project_image;
+  };
+  /** Letters that commands choose: \\itshape… at the start of a quotation, a line in typewriter letters, three dots of pdfLaTeX. */
+  const chosenLetters = async () => {
+    const was = thesis; thesis = false; step = "letters of a quotation and three dots"; binary = {};
+    const paper = ["\\documentclass[a4paper,12pt]{article}", "\\usepackage[T1]{fontenc}", "\\usepackage[utf8]{inputenc}", "\\usepackage[czech]{babel}", "\\usepackage{lmodern}", "\\usepackage{tul-semestralni}", "\\Fakulta{TUL}", "\\begin{document}", "Text nad citátem.", "",
+      "\\begin{quote}", "\\itshape Průměrná spotřeba energie odpovídá hodnotám uváděným v~literatuře, což potvrdilo i~\\emph{opakované} \\textit{měření}.", "\\end{quote}", "", "\\begin{quote}", "\\small\\bfseries Tučný citát.", "\\end{quote}", "", "{\\footnotesize\\ttfamily SELECT * FROM rezervace WHERE od > 5}", "",
+      "Před \\dots{} mezi … za.", "", "\\end{document}", ""].join("\n");
+    await open(paper, "tul-semester"); await until(() => (now()?.flow.rows.length ?? 0) > 5 && blocks.querySelector(".pdf-dots"), "The paper is drawn"); await settle(500);
+    const rect = (start, more = 0) => { const walk = document.createTreeWalker(blocks, NodeFilter.SHOW_TEXT); for (let t = walk.nextNode(); t; t = walk.nextNode()) { const at = t.data.indexOf(start); if (at >= 0 && t.parentElement.closest(".ProseMirror")) { const r = document.createRange(); r.setStart(t, at); r.setEnd(t, at + start.length + more); return { el: t.parentElement, box: r.getBoundingClientRect() }; } } return null; };
+    const font = word => getComputedStyle(rect(word).el).fontFamily.replace(/^"?lab-|"?$/gu, ""), pt = v => v / zoom() / PX, quote = para("Průměrná");
+    // As in the PDF of this text: "což po-" ends the first line.
+    check(quote?.laid?.lines.length === 2 && quote.laid.lines[0].hyphen !== undefined && quote.node.textBetween(0, quote.laid.lines[0].to, "", " ").endsWith("což po"), "A quotation in italics ends its line where the PDF does: " + quote?.node.textBetween(0, quote.laid?.lines[0].to ?? 0, "", " "));
+    const plain = getComputedStyle(para("Text nad").dom).fontFamily, slant = font("spotřeba");
+    check(/italic/u.test(slant) && font("měření") === slant && getComputedStyle(rect("opakované").el).fontFamily === plain, "\\emph in it stands upright again: " + [slant, font("měření"), font("opakované")]);
+    check(/bold/u.test(font("Tučný")) && near(parseFloat(getComputedStyle(rect("Tučný").el).fontSize) / PX, 10.95, .02), "together with a size: " + font("Tučný"));
+    const line = rect("SELECT"); check(!!line && /mono10/u.test(font("SELECT")) && near(pt(line.box.width), 6 * 5.25, .1), "A line in typewriter letters is a text of the page: " + (line && [font("SELECT"), pt(line.box.width)]));
+    // \\hbox{\\dots} is 15.667 pt wide in the paper, a typed one as well.
+    const dots = blocks.querySelector(".pdf-dots").getBoundingClientRect(), typed = rect("…").box;
+    check(near(pt(dots.width), 15.667, .05), "\\dots are three dots as far apart as in the PDF: " + pt(dots.width)); check(near(pt(typed.width), 15.667, .05), "and so are typed ones: " + pt(typed.width));
+    check(sourceView.state.doc.toString() === paper, "The source is as it was"); inPlace(step); thesis = was;
+  };
+  await floatDistances();
+  await floatsInItems();
+  await freeTables();
+  await chosenLetters();
+  await smallPapers();
+  await besideFormulas();
+  await besideChanges();
+  await mergedNight();
+  await sizeAndPlaces();
+  await ribbonAndCaret();
+  await underHeadings();
+  report();
+} catch (error) { if (error !== null) report({ ok: false, error: `${step}: ${error?.stack ?? error}\n${failures.join("\n")}` }); }
+</script>

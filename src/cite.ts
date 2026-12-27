@@ -1,12 +1,13 @@
 // References: the bibliography as a list, and adding an entry from a DOI or an arXiv ID.
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { $, current, dirty, root, setStatus } from "./core";
+import { $, root, setStatus } from "./core";
+import { changeFile } from "./external-write";
 import { COMMAND_ICONS, ICONS } from "./icons";
 import { openCitationNote } from "./notes";
 import { pickFromZotero } from "./zotero";
 import { promptInput } from "./palette";
-import { listFiles, openFile, revealLine, save } from "./project";
+import { listFiles, openFile, revealLine } from "./project";
 import { refreshFiles } from "./sidebar";
 import { activeEditor } from "./split";
 import { refreshIndex, scanBib } from "./texindex";
@@ -31,26 +32,24 @@ function insertCite(key: string): boolean {
 // the key it ended up with.
 export async function addToBibliography(citation: Citation): Promise<{ key: string; file: string; added: boolean }> {
   const file = (await listFiles()).find((f) => f.endsWith(".bib")) ?? "refs.bib";
-  if (current === file && dirty) await save();
-  const text = await invoke<string>("read_file", { root, rel: file }).catch(() => "");
-
-  // The same paper twice helps nobody: match on DOI or arXiv number.
-  const id = /(?:doi|eprint)\s*=\s*\{([^{}]+)\}/i.exec(citation.bibtex)?.[1];
-  if (id) {
-    const starts = [...text.matchAll(/@\w+\s*\{\s*([^,\s]+)\s*,/g)];
-    for (let i = 0; i < starts.length; i++) {
-      const body = text.slice(starts[i].index!, starts[i + 1]?.index ?? text.length);
-      if (body.toLowerCase().includes(id.toLowerCase())) return { key: starts[i][1], file, added: false };
-    }
-  }
-
-  const taken = new Set(scanBib(text).map((e) => e.key));
   let key = citation.key;
-  for (let n = 0; taken.has(key); n++) key = citation.key + "abcdefghijklmnopqrstuvwxyz"[n];
-  const entry = citation.bibtex.replace(`{${citation.key},`, `{${key},`);
-  await invoke("write_file", { root, rel: file, content: (text.trimEnd() ? text.trimEnd() + "\n\n" : "") + entry });
-  if (current === file) await openFile(file); // show the new entry in the open file
-  return { key, file, added: true };
+  const added = await changeFile(file, (text) => {
+    // The same paper twice helps nobody: match on DOI or arXiv number.
+    const id = /(?:doi|eprint)\s*=\s*\{([^{}]+)\}/i.exec(citation.bibtex)?.[1];
+    if (id) {
+      const starts = [...text.matchAll(/@\w+\s*\{\s*([^,\s]+)\s*,/g)];
+      for (let i = 0; i < starts.length; i++) {
+        const body = text.slice(starts[i].index!, starts[i + 1]?.index ?? text.length);
+        if (body.toLowerCase().includes(id.toLowerCase())) { key = starts[i][1]; return null; }
+      }
+    }
+
+    const taken = new Set(scanBib(text).map((e) => e.key));
+    for (let n = 0; taken.has(key); n++) key = citation.key + "abcdefghijklmnopqrstuvwxyz"[n];
+    const entry = citation.bibtex.replace(`{${citation.key},`, `{${key},`);
+    return (text.trimEnd() ? text.trimEnd() + "\n\n" : "") + entry;
+  }, true);
+  return { key, file, added };
 }
 
 /** Add a paper from the Zotero library to the bibliography, and cite it at the cursor. */
@@ -64,7 +63,7 @@ export function addFromZotero() {
       await refreshIndex();
       renderReferences();
     } catch (e) {
-      setStatus(String(e), "err");
+      setStatus(e instanceof Error ? e.message : String(e), "err");
     }
   });
 }
@@ -84,7 +83,7 @@ export function addCitation() {
         await refreshIndex();
         renderReferences();
       } catch (e) {
-        setStatus(String(e), "err");
+        setStatus(e instanceof Error ? e.message : String(e), "err");
       }
     },
   });

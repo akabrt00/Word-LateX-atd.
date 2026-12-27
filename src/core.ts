@@ -1,5 +1,6 @@
 // Leaf module: DOM handles, shared state, status line and small helpers. It imports no other
 // UI module, so anything may depend on it, including at load time.
+import { Annotation } from "@codemirror/state";
 import { documentProgress } from "./document-progress";
 
 
@@ -14,6 +15,9 @@ export const tabEl = $("tab");
 
 export const ICON_PLAY = '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 2.8v10.4a.6.6 0 00.9.5l8.4-5.2a.6.6 0 000-1L5.4 2.3a.6.6 0 00-.9.5z"/></svg>';
 export const ICON_CLOSE = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+
+/** A step of a composition in Word mode: one undo step with the step before; Word mode tracks it itself (track.ts leaves it). */
+export const wordStep = Annotation.define<boolean>();
 
 // ---------- shared state ----------
 // Read these directly (imports are live); write them through the setters below.

@@ -1,10 +1,13 @@
 /* WORD-REF-001: karta Reference – references in the text, the target list and the menu. */
 /* ProseMirror's own helper between two atoms; the page's image rules must not give it a size. */
-.ProseMirror img.ProseMirror-separator{display:inline!important;width:0!important;height:0!important;margin:0!important;border:0!important}
+.ProseMirror img:is(.ProseMirror-separator,.lab-compose-anchor,.lab-line-caret){display:inline!important;width:0!important;height:0!important;margin:0!important;border:0!important}
 .lab-ref{background:#efeaff;color:#3a2d80;border-radius:3px;padding:0 3px;cursor:pointer;white-space:nowrap}
 .lab-ref:hover{outline:1px solid #4b3a9c}
 .lab-ref.missing{background:#fde3e1;color:#b3261e;font-weight:700}
 .lab-flash{outline:3px solid #f0b429;outline-offset:3px;border-radius:3px}
+#lab-projection .lab-page.lab-pdf .lab-object:is(.pdf-hang,.pdf-pictured)>.lab-paper-chip.lab-flash{opacity:1;z-index:5;background:var(--panel)}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-pictured>.lab-paper-chip.lab-flash{height:auto;bottom:auto;font-size:12.5px;padding:6px 10px}
+.lab-flash-frame{position:absolute;pointer-events:none;z-index:1}
 .wr-list{border:1px solid #ccc;border-radius:6px;margin:8px 0;max-height:260px;overflow-y:auto}
 .wr-item{display:flex;gap:10px;align-items:center;width:100%;padding:7px 10px;border:0;border-bottom:1px solid #eee;background:#fff;color:#222;font:inherit;text-align:left;cursor:pointer}
 .wr-item:last-child{border-bottom:0}

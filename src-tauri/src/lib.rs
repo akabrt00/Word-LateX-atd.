@@ -22,6 +22,10 @@ mod docx_import;
 mod bundled_tex;
 mod recovery;
 mod compile_run;
+mod tex_look;
+mod trust;
+#[cfg(windows)]
+mod spell_win;
 #[tauri::command]
 fn lab_start_writing() -> bool {
     std::env::args().any(|arg| arg == "--word-demo")
@@ -179,7 +183,17 @@ fn rename_path(root: String, from: String, to: String) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::rename(src, dst).map_err(|e| e.to_string())
+    let root_dir = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
+    // The settings of the project (engine, Word mode) belong to its main file, so they follow it.
+    let settings = tul_build::moved_main(&root_dir, &from, &to)?;
+    std::fs::rename(&src, &dst).map_err(|e| e.to_string())?;
+    if let Some(text) = settings {
+        if let Err(e) = write_file_checked(&root, tul_build::PROJECT_FILE, &text, None) {
+            let _ = std::fs::rename(&dst, &src);
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 /// Moves a file or folder to the system Trash, so a mistaken delete can be undone.
@@ -218,6 +232,10 @@ fn write_file_checked(root: &str, rel: &str, content: &str, expected: Option<&st
 fn write_file_checked_mode(root: &str, rel: &str, content: &str, expected: Option<&str>, group_history: bool) -> Result<(), String> {
     let path = resolve(&root, &rel)?;
     if let Some(revision) = expected { documents::check_revision(&path, revision)?; }
+    // persistence-01: a file in another encoding (an old Windows-1250 .bib, say) is never replaced: its text was not read.
+    if path.is_file() && std::fs::read(&path).map_err(|e| e.to_string()).map(|bytes| std::str::from_utf8(&bytes).is_err())? {
+        return Err(format!("Soubor {rel} má jiné kódování znaků než UTF-8, proto zůstal beze změny."));
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -304,7 +322,8 @@ fn save_version(root_dir: &Path, rel: &str, content: &str, when: u64, group: boo
         }
         // Still the same sitting: the newest version moves forward instead of a new one starting.
         // The first version (what the file was before Scribe saved it) is never replaced.
-        if group && ids.len() > 1 && when.saturating_sub(last) < HISTORY_GROUP_SECS {
+        // Nor is a version kept on purpose (workspace::history_checkpoint marks it with .keep).
+        if group && ids.len() > 1 && when.saturating_sub(last) < HISTORY_GROUP_SECS && !dir.join(format!("{last}.keep")).exists() {
             let _ = std::fs::remove_file(&last_path);
             when = when.max(last);
         } else {
@@ -316,6 +335,7 @@ fn save_version(root_dir: &Path, rel: &str, content: &str, when: u64, group: boo
     if ids.len() > HISTORY_KEEP {
         for old in &ids[..ids.len() - HISTORY_KEEP] {
             let _ = std::fs::remove_file(dir.join(format!("{old}.txt")));
+            let _ = std::fs::remove_file(dir.join(format!("{old}.keep")));
         }
     }
     Ok(())
@@ -379,7 +399,8 @@ fn history_read(root: String, rel: String, id: u64) -> Result<String, String> {
 #[tauri::command]
 fn history_diff(root: String, rel: String, id: u64, current: String) -> Result<String, String> {
     let old = history_read(root, rel.clone(), id)?;
-    Ok(unified_diff(&old, &current, &rel))
+    // The editor's text has LF only; a version of a CRLF file must not show every line as changed.
+    Ok(unified_diff(&old.replace("\r\n", "\n"), &current.replace("\r\n", "\n"), &rel))
 }
 
 fn unified_diff(old: &str, new: &str, rel: &str) -> String {
@@ -460,31 +481,37 @@ struct CompileResult {
     pdf: Option<String>,
 }
 
-fn has(bin: &str) -> bool {
+/// What `bin --version` says; None when it does not run (or Stop came first).
+fn tool_version(bin: &str, run: &compile_run::Run) -> Option<String> {
     // COMPILE-002: a tool that answered once stays known until the app closes (`biber --version` alone takes over a second).
     // A missing one is asked again, so installing it while the app runs is noticed.
-    static KNOWN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    static KNOWN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
     let known = KNOWN.get_or_init(Default::default);
-    if known.lock().is_ok_and(|k| k.contains(bin)) { return true; }
-    let ok = tool_command(bin).arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
-    if ok { if let Ok(mut k) = known.lock() { k.insert(bin.to_string()); } }
-    ok
+    if let Some(version) = known.lock().ok().and_then(|k| k.get(bin).cloned()) { return Some(version); }
+    let out = run.output(tool_command(bin).arg("--version"), bin).ok().filter(|o| o.status.success())?;
+    let version = String::from_utf8_lossy(&out.stdout).into_owned();
+    if let Ok(mut k) = known.lock() { k.insert(bin.to_string(), version.clone()); }
+    Some(version)
 }
 
-/// The LaTeX that came with the program is used before anything else on the computer.
-fn has_tectonic() -> bool {
-    !bundled_tex::active() && has("tectonic")
+fn has(bin: &str) -> bool {
+    tool_version(bin, &compile_run::Run::start()).is_some()
+}
+
+#[cfg(test)]
+pub(crate) fn compile_blocking(root: &str, main: &str) -> Result<CompileResult, String> {
+    compile_main(root, main, &compile_run::Run::start())
 }
 
 /// Compile with Tectonic if installed (self-contained, fetches packages on
 /// demand), otherwise fall back to latexmk + a system TeX distribution.
-fn compile_blocking(root: &str, main: &str) -> Result<CompileResult, String> {
+fn compile_main(root: &str, main: &str, run: &compile_run::Run) -> Result<CompileResult, String> {
     let main_path = resolve(root, main)?;
     if !main_path.is_file() {
         return Err(format!("main file not found: {main}"));
     }
     let root_dir = Path::new(root).canonicalize().map_err(|e| e.to_string())?;
-    run_tex(&root_dir, main, BUILD_DIR, true)
+    run_tex(&root_dir, main, BUILD_DIR, true, run)
 }
 
 /// The index of a document (`\makeindex`, `\printindex`). TeX writes the raw entries to .idx; makeindex sorts them into .ind,
@@ -552,8 +579,28 @@ fn mirror_tex_dirs(root_dir: &Path, outdir: &str) {
     }
 }
 
+/// What the user reads when there is no TeX at all; build.ts recognises its first words and offers the installation.
+const NO_TEX: &str = "Chybí překladač LaTeXu. Nainstalujte Tectonic, TeX Live nebo MiKTeX a zkuste překlad znovu.";
+
+fn no_planted_tools(root_dir: &Path) -> Result<(), String> {
+    match compile_run::planted_tool(root_dir) {
+        Some(name) => Err(format!("Ve složce projektu je program {name}. Jmenuje se jako součást LaTeXu a při překladu by se spustil místo ní. Překlad proto nezačal. Pokud program nepotřebujete, odstraňte ho ze složky; pokud ho neznáte, nespouštějte ho.")),
+        None => Ok(()),
+    }
+}
+
+/// Asks LuaLaTeX of MiKTeX is trusted for: it lets a document rename and delete files outside the project even with
+/// -no-shell-escape. The LuaLaTeX of TeX Live, which is the bundled one, refuses that.
+const LUA_TRUST: &str = "Dokument se překládá programem LuaLaTeX z MiKTeXu. Ten dovolí dokumentu měnit a mazat i soubory mimo složku projektu, proto se překlad bez vašeho potvrzení nespustí. Potvrdíte ho po zvolení Kompilovat.";
+
 /// Runs TeX on `input` (relative to the project) from the project folder, writing into `outdir`.
-fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<CompileResult, String> {
+/// COMPILE-001: every process of the compile ends on Stop or after compile_run::limit(); `run` starts with the request,
+/// so a Stop pressed while the tools are still being looked for counts too.
+fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool, run: &compile_run::Run) -> Result<CompileResult, String> {
+    no_planted_tools(root_dir)?;
+    let has = |bin: &str| tool_version(bin, run).is_some();
+    // The LaTeX that came with the program is used before anything else on the computer.
+    let has_tectonic = || !bundled_tex::active() && has("tectonic");
     std::fs::create_dir_all(root_dir.join(outdir)).map_err(|e| e.to_string())?;
     if outdir == BUILD_DIR { mirror_tex_dirs(root_dir, outdir); }
     let mut configured = workspace::project_build(root_dir)?;
@@ -564,11 +611,13 @@ fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<
     }
 
     let (engine, mut cmd) = if let Some(build) = &configured {
-        if !has(&build.engine) { return Err(bundled_tex::problem().unwrap_or_else(|| format!("Šablona potřebuje {}. Nainstalujte tento překladač v MiKTeXu nebo TeX Live.", build.engine))); }
+        let version = tool_version(&build.engine, run);
+        if let Some(why) = run.ended() { return Err(why); }
+        let miktex = version.as_ref().is_some_and(|v| v.contains("MiKTeX"));
+        if version.is_none() { return Err(bundled_tex::problem().unwrap_or_else(|| format!("Šablona potřebuje {}. Nainstalujte tento překladač v MiKTeXu nebo TeX Live.", build.engine))); }
+        if build.engine == "lualatex" && miktex && !trust::known(&trust::key("lualatex", root_dir, b"")) { return Err(LUA_TRUST.into()); }
         let mut c = tool_command(&build.engine);
-        if build.engine == "xelatex" && hybrid_lab::is_fixture(root_dir)
-            && tool_command("xelatex").arg("--version").output().is_ok_and(|o|
-                String::from_utf8_lossy(&o.stdout).contains("MiKTeX")) {
+        if build.engine == "xelatex" && miktex && hybrid_lab::is_fixture(root_dir) {
             c.arg("--disable-installer");
         }
         c.args(["-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", &format!("-output-directory={outdir}")]);
@@ -600,16 +649,17 @@ fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<
         c.arg(input);
         ("pdflatex", c)
     } else {
-        if let Some(problem) = bundled_tex::problem() { return Err(problem); }
-        return Err("No TeX engine found. Install Tectonic, latexmk with Perl, or MiKTeX pdflatex.".into());
+        if let Some(why) = run.ended() { return Err(why); }
+        return Err(bundled_tex::problem().unwrap_or_else(|| NO_TEX.into()));
     };
 
     cmd.current_dir(root_dir);
-    // COMPILE-001: every process of this compile ends on Stop or after compile_run::limit().
-    let run = compile_run::Run::start();
     let started = SystemTime::now();
     let out_dir = root_dir.join(outdir);
     let direct = ["pdflatex", "xelatex", "lualatex"].contains(&engine);
+    let stem = Path::new(input).file_stem().ok_or("Chybí název hlavního souboru")?.to_string_lossy();
+    // Written again by this run only if the document still uses biblatex with biber.
+    if direct { let _ = std::fs::remove_file(out_dir.join(format!("{stem}.bcf"))); }
     // What the first pass reads back: the build folder as the previous compile left it.
     let mut before = compile_run::state(&out_dir);
     let out = if engine == "tectonic" {
@@ -621,39 +671,56 @@ fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<
     last.push_str(&String::from_utf8_lossy(&out.stderr));
     let mut log = last.clone();
     let mut success = out.status.success();
-    let bibliography = configured.as_ref().filter(|build| build.main == input).and_then(|build| build.bibliography.as_deref());
-    if success {
-        if let Some(tool) = bibliography {
-            let stem = Path::new(input).file_stem().ok_or("Chybí název hlavního souboru")?.to_string_lossy();
-            let inputs = compile_run::bib_inputs(root_dir, &out_dir, &stem, tool, SKIP_DIRS);
-            let stamp = compile_run::bib_stamp(&out_dir, &stem);
-            if out_dir.join(format!("{stem}.bbl")).is_file() && std::fs::read(&stamp).is_ok_and(|s| s == inputs) {
+    if !success && direct && compile_run::stale_aux(&last) {
+        // An .aux of an earlier version calls commands of a package the document no longer loads (biblatex taken out).
+        log.push_str("\n--- TUL Writer: pomocné soubory .aux z dřívějšího překladu odstraněny ---\n");
+        compile_run::remove_aux(&out_dir);
+        before = compile_run::state(&out_dir);
+        let again = run.output(&mut cmd, engine)?;
+        last = String::from_utf8_lossy(&again.stdout).into_owned();
+        last.push_str(&String::from_utf8_lossy(&again.stderr));
+        log.push_str("\n--- TUL Writer TeX pass ---\n");
+        log.push_str(&last);
+        success = again.status.success();
+    }
+    let mut bib_failed = None;
+    // The preview of one picture has no list of references; latexmk and Tectonic run the tool themselves.
+    if success && direct && outdir != SNIPPET_DIR {
+        let bbl = out_dir.join(format!("{stem}.bbl"));
+        let stamp = compile_run::bib_stamp(&out_dir, &stem);
+        if let Some(tool) = compile_run::bib_tool(&out_dir, &stem) {
+            let inputs = compile_run::bib_inputs(root_dir, &out_dir, &stem, tool);
+            // A project that names its tool counts on it. Elsewhere a PDF with [?] and a warning is better than none.
+            let expected = configured.as_ref().is_some_and(|b| b.main == input && b.bibliography.as_deref() == Some(tool));
+            if bbl.is_file() && inputs.as_ref().is_some_and(|i| std::fs::read(&stamp).is_ok_and(|s| s == *i)) {
                 // The same citations and .bib files would give the same .bbl.
                 log.push_str(&format!("\n--- {tool}: citace i soubory .bib beze změny, nespouštěno ---\n"));
+            } else if !has(tool) {
+                if let Some(why) = run.ended() { return Err(why); }
+                if expected { return Err(format!("Šablona potřebuje {tool} pro zpracování literatury. Nainstalujte jej v MiKTeXu nebo TeX Live.")); }
+                bib_failed = Some(tool);
             } else {
-                if !has(tool) { return Err(format!("Šablona potřebuje {tool} pro zpracování literatury. Nainstalujte jej v MiKTeXu nebo TeX Live.")); }
                 let _ = std::fs::remove_file(&stamp);
-                let mut bib = tool_command(tool);
-                if let Some(temp) = bundled_tex::temp() { bib.env("TEMP", temp).env("TMP", temp); }
-                if tool == "biber" { bib.arg(format!("--input-directory={outdir}")).arg(format!("--output-directory={outdir}")).arg(stem.as_ref()); }
-                else { bib.arg(format!("{outdir}/{stem}")); }
-                bib.current_dir(root_dir);
-                let result = run.output(&mut bib, tool)?;
+                let result = run_bibliography(tool, root_dir, outdir, &stem, run)?;
                 log.push_str(&format!("\n--- {tool} ---\n"));
                 log.push_str(&String::from_utf8_lossy(&result.stdout));
                 log.push_str(&String::from_utf8_lossy(&result.stderr));
-                success = result.status.success();
-                if success { let _ = std::fs::write(&stamp, &inputs); }
+                if result.status.success() {
+                    if let Some(inputs) = inputs { let _ = std::fs::write(&stamp, inputs); }
+                } else if expected { success = false; } else { bib_failed = Some(tool); }
             }
+        } else {
+            // No citations or no list of references any more: the old list must not stay in the PDF.
+            let _ = std::fs::remove_file(&bbl);
+            let _ = std::fs::remove_file(&stamp);
         }
     }
-    let mut index = (success && direct).then(|| Index::new(out_dir.clone(),
-        Path::new(input).file_stem().unwrap_or_default().to_string_lossy().into_owned(), started));
+    let mut index = (success && direct).then(|| Index::new(out_dir.clone(), stem.to_string(), started));
     // Another pass only while the previous one changed what TeX reads back (labels, contents, bibliography, index)
     // or the log asks for one; an unchanged edit of the text needs a single pass.
     for _ in 0..4 {
         if !success || !direct { break; }
-        let sorted = index.as_mut().is_some_and(|i| i.sort(root_dir, outdir, &mut log, &run));
+        let sorted = index.as_mut().is_some_and(|i| i.sort(root_dir, outdir, &mut log, run));
         let now = compile_run::state(&out_dir);
         if !sorted && now == before && !compile_run::asks_rerun(&last) { break; }
         before = now;
@@ -668,8 +735,15 @@ fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<
         // At the end: the list of problems shows the last pass only.
         log.push_str("\nLaTeX Warning: Rejstřík se nepodařilo vytvořit (makeindex). V PDF může chybět nebo být starý.\n");
     }
+    if let Some(tool) = bib_failed.filter(|_| success) {
+        log.push_str(&format!("\nLaTeX Warning: Seznam literatury se nepodařilo vytvořit ({tool}). V PDF může chybět nebo být starý. Zkontrolujte soubor .bib.\n"));
+    }
+    if success && compile_run::no_pages(&last) {
+        // TeX ends well and leaves the PDF of an earlier version in its place.
+        success = false;
+        log.push_str("\n! Dokument je prázdný, PDF by nemělo žádnou stránku. Napište do něj text a přeložte ho znovu.\n");
+    }
 
-    let stem = Path::new(input).file_stem().unwrap_or_default().to_string_lossy();
     let pdf_rel = format!("{outdir}/{stem}.pdf");
     let pdf_exists = root_dir.join(&pdf_rel).is_file();
 
@@ -681,6 +755,34 @@ fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<
     })
 }
 
+/// BibTeX or biber on the orders of the last pass.
+fn run_bibliography(tool: &str, root_dir: &Path, outdir: &str, stem: &str, run: &compile_run::Run) -> Result<std::process::Output, String> {
+    let mut bib = bibliography_command(tool, root_dir, outdir, stem)?;
+    let result = run.output(&mut bib, tool);
+    if tool == "biber" { let _ = std::fs::remove_dir_all(root_dir.join(outdir).join(".tulwriter-bib")); }
+    result
+}
+
+fn bibliography_command(tool: &str, root_dir: &Path, outdir: &str, stem: &str) -> Result<Command, String> {
+    let mut bib = tool_command(tool);
+    if let Some(temp) = bundled_tex::temp() { bib.env("TEMP", temp).env("TMP", temp); }
+    if tool != "biber" {
+        // biblatex with BibTeX writes a .bib of its own next to the .aux.
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        bib.env("BIBINPUTS", format!(".{sep}{outdir}{sep}{}", std::env::var("BIBINPUTS").unwrap_or_default()));
+        bib.arg(format!("{outdir}/{stem}")).current_dir(root_dir);
+        return Ok(bib);
+    }
+    // biber starts kpsewhich.exe from the folder it runs in, so that is an empty one of ours; the paths lead back.
+    let out_dir = root_dir.join(outdir);
+    let bare = compile_run::bare_dir(&out_dir)?;
+    let up = vec![".."; Path::new(outdir).components().count() + 1].join("/");
+    bib.arg(format!("--input-directory={up}")).arg("--output-directory=..").arg(format!("../{stem}.bcf"));
+    if root_dir.join("biber.conf").is_file() { bib.arg(format!("--configfile={up}/biber.conf")); }
+    bib.current_dir(&bare);
+    Ok(bib)
+}
+
 /// Where the TikZ preview is compiled, inside the build folder.
 const SNIPPET_DIR: &str = "build/tikz";
 
@@ -688,7 +790,7 @@ const SNIPPET_DIR: &str = "build/tikz";
 /// paper's \input and \includegraphics paths still work. It is `build/tikz/<name>.tex`; the live
 /// preview is `preview`, thumbnails are named after their source. The old PDF is removed first,
 /// so a failed run never shows the previous picture as if it were this one.
-fn compile_snippet_blocking(root: &str, source: &str, name: &str) -> Result<CompileResult, String> {
+fn compile_snippet_blocking(root: &str, source: &str, name: &str, run: &compile_run::Run) -> Result<CompileResult, String> {
     let valid = !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     if !valid {
         return Err(format!("not a snippet name: {name}"));
@@ -698,15 +800,29 @@ fn compile_snippet_blocking(root: &str, source: &str, name: &str) -> Result<Comp
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(dir.join(format!("{name}.pdf")));
     std::fs::write(dir.join(format!("{name}.tex")), source).map_err(|e| e.to_string())?;
-    run_tex(&root_dir, &format!("{SNIPPET_DIR}/{name}.tex"), SNIPPET_DIR, false)
+    run_tex(&root_dir, &format!("{SNIPPET_DIR}/{name}.tex"), SNIPPET_DIR, false, run)
 }
 
 #[tauri::command]
-async fn compile_snippet(root: String, source: String, name: Option<String>) -> Result<CompileResult, String> {
+async fn compile_snippet(app: tauri::AppHandle, root: String, source: String, name: Option<String>) -> Result<CompileResult, String> {
     let name = name.unwrap_or_else(|| "preview".into());
-    tauri::async_runtime::spawn_blocking(move || compile_snippet_blocking(&root, &source, &name))
+    let run = compile_run::Run::start();
+    tauri::async_runtime::spawn_blocking(move || trusting_lua(&app, &root, true, run, |run| compile_snippet_blocking(&root, &source, &name, run)))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Runs a compile; when it stops at LUA_TRUST, asks once per project and runs it again after a yes.
+/// `quiet`: nobody asked for this compile, so a question must not jump at them.
+fn trusting_lua(app: &tauri::AppHandle, root: &str, quiet: bool, run: compile_run::Run, compile: impl Fn(&compile_run::Run) -> Result<CompileResult, String>) -> Result<CompileResult, String> {
+    match compile(&run) {
+        Err(e) if e == LUA_TRUST => {
+            let root_dir = Path::new(root).canonicalize().map_err(|e| e.to_string())?;
+            let question = (!quiet).then_some("Dokument se překládá programem LuaLaTeX z MiKTeXu. Ten dovolí dokumentu měnit a mazat i soubory mimo složku projektu.\n\nPokračujte jen u vlastního dokumentu, nebo když věříte tomu, kdo ho vytvořil. Pro tento projekt se už program ptát nebude.");
+            if trust::ask(app, &trust::key("lualatex", &root_dir, b""), question) { compile(&compile_run::Run::start()) } else { Err(e) }
+        }
+        result => result,
+    }
 }
 
 /// Converts a PDF in the project to SVG (exporting a TikZ picture), with pdftocairo from
@@ -742,9 +858,10 @@ async fn pdf_to_svg(root: String, from: String, to: String) -> Result<(), String
 fn compile_cancel() { compile_run::stop_all(); }
 
 #[tauri::command]
-async fn compile(root: String, main: String) -> Result<CompileResult, String> {
+async fn compile(app: tauri::AppHandle, root: String, main: String, quiet: Option<bool>) -> Result<CompileResult, String> {
     // TeX runs take seconds; keep them off the main thread so the UI stays live.
-    tauri::async_runtime::spawn_blocking(move || compile_blocking(&root, &main))
+    let run = compile_run::Run::start();
+    tauri::async_runtime::spawn_blocking(move || trusting_lua(&app, &root, quiet == Some(true), run, |run| compile_main(&root, &main, run)))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1373,24 +1490,126 @@ struct GitFileStatus {
 /// The checked-out branch, or None outside a git repository.
 #[tauri::command]
 fn git_branch(root: String) -> Option<String> {
-    let out = tool_command("git").args(["rev-parse", "--abbrev-ref", "HEAD"]).current_dir(&root).output().ok()?;
-    let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !branch.is_empty()).then_some(branch)
+    git_text(Path::new(&root), &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|branch| !branch.is_empty())
 }
 
-/// Runs git in the project folder. Never waits on a terminal prompt: a push that needs
+/// git in the project folder. Never waits on a terminal prompt: a push that needs
 /// credentials fails with git's message instead of hanging the app.
+/// The project may come from someone else and a repository can name programs for git to run (audit security-ipc-1), so
+/// the file system monitor is always off and a repository hidden straight in the project folder, without .git, is not used.
+fn git_command(root_dir: &Path) -> Command {
+    let mut command = tool_command("git");
+    command.args(["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit"]).current_dir(root_dir).env("GIT_TERMINAL_PROMPT", "0");
+    command
+}
+
+/// For what the user asked for (commit, push, init): their own hooks and filters run, see ask_for_programs.
 fn git(root_dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    tool_command("git")
+    git_command(root_dir).args(args).output().map_err(|e| format!("git: {e}"))
+}
+
+/// For what the app asks by itself, already when a project is opened: nothing the repository names is started.
+/// No hooks, no signature check, and no fetching of missing objects over the repository's own ssh command.
+fn git_read(root_dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    git_command(root_dir)
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false"])
         .args(args)
-        .current_dir(root_dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .output()
         .map_err(|e| format!("git: {e}"))
 }
 
+/// The settings of this repository alone (not the user's own ones) whose names fit the pattern.
+fn git_local_config(root_dir: &Path, pattern: &str) -> Result<Vec<(String, String)>, String> {
+    let out = git_read(root_dir, &["config", "--includes", "--show-scope", "-z", "--get-regexp", pattern])?;
+    match out.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(Vec::new()),
+        _ => return Err(format!("git: {}", String::from_utf8_lossy(&out.stderr).trim())),
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut parts = text.split('\0');
+    let mut found = Vec::new();
+    while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
+        if scope == "local" || scope == "worktree" {
+            // A name without "=" has no value: git reads it as true.
+            let (name, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            found.push((name.to_string(), value.to_string()));
+        }
+    }
+    Ok(found)
+}
+
+/// What Git LFS writes into a repository; its program is the user's installed one.
+const LFS: &[&str] = &["git-lfs clean -- %f", "git-lfs smudge -- %f", "git-lfs filter-process"];
+
+/// git_read for commands that compare files (status, diff): these would pass the files through the filters of the
+/// repository, which are programs too. Filters from the user's own git settings stay.
+fn git_compare(root_dir: &Path, command: &str, args: &[&str]) -> Result<std::process::Output, String> {
+    let mut all: Vec<String> = Vec::new();
+    for (name, value) in git_local_config(root_dir, r"^filter\..*\.(clean|smudge|process|required)$")? {
+        if LFS.contains(&value.as_str()) { continue; }
+        // git takes "name=value"; a filter with "=" in its name could not be switched off this way.
+        if name.contains('=') { return Err("git: repozitář má filtr s neplatným názvem.".into()); }
+        let off = if name.ends_with(".required") { "false" } else { "" };
+        all.extend(["-c".to_string(), format!("{name}={off}")]);
+    }
+    all.push(command.into());
+    // A submodule is a repository of its own; looking into it would run its filters.
+    all.push("--ignore-submodules=dirty".into());
+    if command == "diff" { all.extend(["--no-ext-diff", "--no-textconv", "--submodule=short"].map(String::from)); }
+    all.extend(args.iter().map(|a| a.to_string()));
+    git_read(root_dir, &all.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// Every program a commit or a push would run because this repository says so: hooks, filters, signing, ssh...
+/// Returns their names for the user and all of it as the thing that is being trusted.
+fn git_programs(root_dir: &Path) -> Result<Option<(Vec<String>, Vec<u8>)>, String> {
+    let pattern = r"^(core\.(hookspath|sshcommand|gitproxy|askpass|editor|pager|alternaterefscommand)|sequence\.editor|filter\..*|diff\..*|merge\..*\.driver|gpg\..*|credential\..*|remote\..*\.(receivepack|uploadpack|vcs|url|pushurl)|url\..*|protocol\..*)$";
+    let mut names = Vec::new();
+    let mut what = Vec::new();
+    for (name, value) in git_local_config(root_dir, pattern)? {
+        let address = name.starts_with("remote.") && name.ends_with("url");
+        // "ext::sh -c ..." is an address that is a program; ordinary ones and settings that name no program are fine.
+        if LFS.contains(&value.as_str()) || (address && !value.contains("::")) || (name.starts_with("url.") && !value.contains("::") && !name.contains("::"))
+            || (name.starts_with("diff.") && !(name.ends_with(".external") || name.ends_with(".command") || name.ends_with(".textconv")))
+            || name.ends_with(".required") { continue; }
+        names.push(name.clone());
+        what.extend([name.as_bytes(), b"\0", value.as_bytes(), b"\0"].concat());
+    }
+    if let Some(hooks) = git_hooks_dir(root_dir) {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(hooks).into_iter().flatten().flatten().map(|e| e.path())
+            .filter(|p| p.is_file() && !p.extension().is_some_and(|x| x == "sample")).collect();
+        files.sort();
+        for file in files {
+            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            what.extend([b"hook\0", name.as_bytes(), b"\0", &std::fs::read(&file).unwrap_or_default(), b"\0"].concat());
+            names.push(format!("hooks/{name}"));
+        }
+    }
+    Ok((!names.is_empty()).then_some((names, what)))
+}
+
+/// Where the hooks of this repository are. None when the user's own git settings give one folder for every repository.
+fn git_hooks_dir(root_dir: &Path) -> Option<PathBuf> {
+    let out = git(root_dir, &["rev-parse", "--git-path", "hooks"]).ok().filter(|o| o.status.success())?;
+    let dir = root_dir.join(String::from_utf8_lossy(&out.stdout).trim());
+    let own = git_local_config(root_dir, r"^core\.hookspath$").is_ok_and(|c| !c.is_empty());
+    let shared = git(root_dir, &["config", "--get", "core.hooksPath"]).is_ok_and(|o| o.status.success());
+    (own || !shared).then_some(dir)
+}
+
+/// Before the first commit or push in a repository that brings its own programs (also the user's own hooks).
+fn ask_for_programs(app: &tauri::AppHandle, root_dir: &Path) -> Result<(), String> {
+    let Some((names, what)) = git_programs(root_dir)? else { return Ok(()) };
+    let list = names.iter().take(6).cloned().collect::<Vec<_>>().join(", ") + if names.len() > 6 { "…" } else { "" };
+    let question = format!("Repozitář gitu v tomto projektu má nastavené vlastní programy, které se při zápisu nebo odeslání spustí: {list}.\n\nPokračujte jen tehdy, když jste je nastavili vy, nebo když věříte tomu, kdo projekt vytvořil. Dokud se nezmění, program se už ptát nebude.");
+    if trust::ask(app, &trust::key("git", root_dir, &what), Some(&question)) { Ok(()) } else { Err("Nic se nezapsalo ani neodeslalo: programy nastavené v repozitáři nebyly povoleny.".into()) }
+}
+
 fn git_text(root_dir: &Path, args: &[&str]) -> Option<String> {
-    let out = git(root_dir, args).ok()?;
+    let out = git_read(root_dir, args).ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
@@ -1408,12 +1627,10 @@ fn git_run(root_dir: &Path, args: &[&str]) -> Result<String, String> {
 /// Changed files, with paths relative to the project root (which may be a subfolder of the
 /// repository; changes elsewhere in the repository are left out).
 fn git_changes(root_dir: &Path) -> Vec<GitFileStatus> {
-    let Some(stdout) = git_text(root_dir, &["status", "--porcelain", "-uall"]) else { return vec![] };
+    // Not trimmed: that would eat the leading space of " M file" on the first line.
+    let Some(raw) = git_compare(root_dir, "status", &["--porcelain", "-uall"]).ok().filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned()) else { return vec![] };
     let prefix = git_text(root_dir, &["rev-parse", "--show-prefix"]).unwrap_or_default();
-    // git_text trims, which would eat the leading space of " M file" on the first line.
-    let raw = git(root_dir, &["status", "--porcelain", "-uall"])
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or(stdout);
     raw.lines()
         .filter(|l| l.len() >= 4)
         .filter_map(|line| {
@@ -1537,10 +1754,11 @@ fn tex_tool(tool: &str, args: &[&str], dir: &Path, run: &compile_run::Run) -> Re
 
 /// The paper as it is, marked up against an earlier version (latexdiff), and compiled.
 /// Both sides are flattened first (latexpand), so changes in \input files show too.
-fn compile_diff_blocking(root: &str, main: &str, base: DiffBase) -> Result<CompileResult, String> {
+fn compile_diff_blocking(root: &str, main: &str, base: &DiffBase, run: &compile_run::Run) -> Result<CompileResult, String> {
     let root_dir = Path::new(root).canonicalize().map_err(|e| e.to_string())?;
     resolve(root, main)?;
-    let run = compile_run::Run::start();
+    // latexpand and latexdiff are Perl programs that run in the project folder.
+    no_planted_tools(&root_dir)?;
     let dir = root_dir.join(DIFF_DIR);
     let old = dir.join("old");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1558,7 +1776,7 @@ fn compile_diff_blocking(root: &str, main: &str, base: DiffBase) -> Result<Compi
             return Err(format!("Neplatná verze v gitu: {rev}"));
         }
         for rel in &tex {
-            let out = git(&root_dir, &["show", &format!("{rev}:./{rel}")])?;
+            let out = git_read(&root_dir, &["show", "--no-textconv", &format!("{rev}:./{rel}")])?;
             if out.status.success() {
                 write(rel, &out.stdout)?;
             }
@@ -1576,19 +1794,20 @@ fn compile_diff_blocking(root: &str, main: &str, base: DiffBase) -> Result<Compi
     } else {
         return Err("Není vybraná verze k porovnání.".into());
     }
-    let old_flat = tex_tool("latexpand", &[main], &old, &run)?;
-    let new_flat = tex_tool("latexpand", &[main], &root_dir, &run)?;
+    let old_flat = tex_tool("latexpand", &[main], &old, run)?;
+    let new_flat = tex_tool("latexpand", &[main], &root_dir, run)?;
     std::fs::write(dir.join("old.tex"), old_flat).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("new.tex"), new_flat).map_err(|e| e.to_string())?;
     // whole formulas marked, not their insides, which keeps the maths compiling
-    let diff = tex_tool("latexdiff", &["--encoding=utf8", "--math-markup=whole", "old.tex", "new.tex"], &dir, &run)?;
+    let diff = tex_tool("latexdiff", &["--encoding=utf8", "--math-markup=whole", "old.tex", "new.tex"], &dir, run)?;
     std::fs::write(dir.join("diff.tex"), diff).map_err(|e| e.to_string())?;
-    run_tex(&root_dir, &format!("{DIFF_DIR}/diff.tex"), DIFF_DIR, false)
+    run_tex(&root_dir, &format!("{DIFF_DIR}/diff.tex"), DIFF_DIR, false, run)
 }
 
 #[tauri::command]
-async fn compile_diff(root: String, main: String, base: DiffBase) -> Result<CompileResult, String> {
-    tauri::async_runtime::spawn_blocking(move || compile_diff_blocking(&root, &main, base))
+async fn compile_diff(app: tauri::AppHandle, root: String, main: String, base: DiffBase) -> Result<CompileResult, String> {
+    let run = compile_run::Run::start();
+    tauri::async_runtime::spawn_blocking(move || trusting_lua(&app, &root, false, run, |run| compile_diff_blocking(&root, &main, &base, run)))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1647,13 +1866,13 @@ fn git_identity() -> GitIdentity {
 fn git_diff(root: String, rel: String) -> Result<String, String> {
     let path = resolve(&root, &rel)?;
     let root_dir = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
-    let tracked = git(&root_dir, &["ls-files", "--error-unmatch", "--", &rel]).is_ok_and(|o| o.status.success());
+    let tracked = git_read(&root_dir, &["ls-files", "--error-unmatch", "--", &rel]).is_ok_and(|o| o.status.success());
     let has_head = git_text(&root_dir, &["rev-parse", "--verify", "HEAD"]).is_some();
     let out = if tracked && has_head {
-        git(&root_dir, &["diff", "HEAD", "--", &rel])?
+        git_compare(&root_dir, "diff", &["HEAD", "--", &rel])?
     } else if path.is_file() {
         // New file: everything in it is an addition. (--no-index exits 1 when the files differ.)
-        git(&root_dir, &["diff", "--no-index", "--", "/dev/null", &rel])?
+        git_compare(&root_dir, "diff", &["--no-index", "--", "/dev/null", &rel])?
     } else {
         return Ok(String::new());
     };
@@ -1662,31 +1881,37 @@ fn git_diff(root: String, rel: String) -> Result<String, String> {
 
 /// Commits every change in the project folder.
 #[tauri::command]
-async fn git_commit(root: String, message: String, name: Option<String>, email: Option<String>) -> Result<String, String> {
+async fn git_commit(app: tauri::AppHandle, root: String, message: String, name: Option<String>, email: Option<String>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if message.trim().is_empty() {
-            return Err("Write a commit message first.".into());
-        }
         let root_dir = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
-        git_run(&root_dir, &["add", "-A", "--", "."])?;
-        // The profile's name and email sign the commit when both are set; otherwise git's own
-        // configuration decides, as it would on the command line.
-        match (name.filter(|n| !n.trim().is_empty()), email.filter(|e| !e.trim().is_empty())) {
-            (Some(name), Some(email)) => git_run(
-                &root_dir,
-                &["-c", &format!("user.name={}", name.trim()), "-c", &format!("user.email={}", email.trim()), "commit", "-m", message.trim()],
-            ),
-            _ => git_run(&root_dir, &["commit", "-m", message.trim()]),
-        }
+        ask_for_programs(&app, &root_dir)?;
+        commit_all(&root_dir, &message, name, email)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
+fn commit_all(root_dir: &Path, message: &str, name: Option<String>, email: Option<String>) -> Result<String, String> {
+    if message.trim().is_empty() {
+        return Err("Write a commit message first.".into());
+    }
+    git_run(root_dir, &["add", "-A", "--", "."])?;
+    // The profile's name and email sign the commit when both are set; otherwise git's own
+    // configuration decides, as it would on the command line.
+    match (name.filter(|n| !n.trim().is_empty()), email.filter(|e| !e.trim().is_empty())) {
+        (Some(name), Some(email)) => git_run(
+            root_dir,
+            &["-c", &format!("user.name={}", name.trim()), "-c", &format!("user.email={}", email.trim()), "commit", "-m", message.trim()],
+        ),
+        _ => git_run(root_dir, &["commit", "-m", message.trim()]),
+    }
+}
+
 #[tauri::command]
-async fn git_push(root: String) -> Result<String, String> {
+async fn git_push(app: tauri::AppHandle, root: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root_dir = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
+        ask_for_programs(&app, &root_dir)?;
         // A branch that has never been pushed needs its upstream set the first time.
         if git_text(&root_dir, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_some() {
             git_run(&root_dir, &["push"])
@@ -1749,7 +1974,21 @@ fn search_project(root: String, query: String, case_sensitive: bool) -> Result<V
 // ---------- settings ----------
 
 #[tauri::command]
-fn read_settings(root: String) -> Result<String, String> {
+fn read_settings(app: tauri::AppHandle, root: String) -> Result<String, String> {
+    let text = project_settings(&root)?;
+    let root_dir = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
+    // Unpacked from someone's ZIP and not saved by this user yet.
+    Ok(if trust::saved(&app, &trust::key("foreign-settings", &root_dir, b"")) { without_auto_compile(&text) } else { text })
+}
+
+/// A project from a ZIP must not start compiling by itself because its author had that switched on.
+fn without_auto_compile(text: &str) -> String {
+    let Ok(serde_json::Value::Object(mut settings)) = serde_json::from_str(text) else { return text.to_string() };
+    for name in ["compileOnSave", "compileOnType"] { settings.remove(name); }
+    serde_json::Value::Object(settings).to_string()
+}
+
+fn project_settings(root: &str) -> Result<String, String> {
     let root_dir = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
     let mut p = root_dir.join(".scribe/settings.json");
     if !p.is_file() {
@@ -1760,10 +1999,13 @@ fn read_settings(root: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn write_settings(root: String, content: String) -> Result<(), String> {
-    let dir = Path::new(&root).canonicalize().map_err(|e| e.to_string())?.join(".scribe");
+fn write_settings(app: tauri::AppHandle, root: String, content: String) -> Result<(), String> {
+    let root_dir = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
+    let dir = root_dir.join(".scribe");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("settings.json"), content).map_err(|e| e.to_string())
+    std::fs::write(dir.join("settings.json"), content).map_err(|e| e.to_string())?;
+    trust::forget(&app, &trust::key("foreign-settings", &root_dir, b""));
+    Ok(())
 }
 
 // ---------- interactive cells (persistent Python kernel) ----------
@@ -2365,33 +2607,94 @@ mod spell {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 mod spell {
     pub fn misspelled(_word: &str) -> bool { false }
     pub fn suggest(_word: &str) -> Vec<String> { Vec::new() }
     pub fn learn(_word: &str) {}
 }
 
-/// Whether this build has a spell checker to ask.
+/// Whether this build has a spell checker to ask. `lang` is ignored here: the Mac checker follows the system's languages.
+#[cfg(not(windows))]
 #[tauri::command]
-fn spell_available() -> bool {
+fn spell_available(lang: Option<String>) -> bool {
+    let _ = lang;
     cfg!(target_os = "macos")
 }
 
 /// The subset of `words` the system dictionary doesn't know.
+#[cfg(not(windows))]
 #[tauri::command]
-fn spell_check(words: Vec<String>) -> Vec<String> {
+fn spell_check(words: Vec<String>, lang: Option<String>) -> Vec<String> {
+    let _ = lang;
     words.into_iter().filter(|w| spell::misspelled(w)).collect()
 }
 
+#[cfg(not(windows))]
 #[tauri::command]
-fn spell_suggest(word: String) -> Vec<String> {
+fn spell_suggest(word: String, lang: Option<String>) -> Vec<String> {
+    let _ = lang;
     spell::suggest(&word).into_iter().take(6).collect()
 }
 
+#[cfg(not(windows))]
 #[tauri::command]
 fn spell_learn(word: String) {
     spell::learn(&word);
+}
+
+/// The editors keep their own "ignore" list on this system.
+#[cfg(not(windows))]
+#[tauri::command]
+fn spell_ignore(word: String) {
+    let _ = word;
+}
+
+// WORD-SPELL-001: Windows asks its own checker (spell_win.rs) on a worker thread, Czech with English as a second
+// opinion; `lang` "en" checks English only. The commands are async so the window does not wait for the checker.
+
+/// The Lab's own file of the student's words: written only by `spell_learn`, never the Windows user dictionary.
+#[cfg(windows)]
+fn spell_words_file(app: &tauri::AppHandle) -> Option<PathBuf> {
+    use tauri::Manager;
+    Some(app.path().app_data_dir().ok()?.join("spell-words.txt"))
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn spell_available(lang: Option<String>) -> bool {
+    let lang = spell_win::Lang::of(lang.as_deref());
+    tauri::async_runtime::spawn_blocking(move || spell_win::available(lang)).await.unwrap_or(false)
+}
+
+/// The misspelled ones of `words`. An error (not an empty list) when the checker cannot answer.
+#[cfg(windows)]
+#[tauri::command]
+async fn spell_check(app: tauri::AppHandle, words: Vec<String>, lang: Option<String>) -> Result<Vec<String>, String> {
+    let (lang, own) = (spell_win::Lang::of(lang.as_deref()), spell_words_file(&app));
+    tauri::async_runtime::spawn_blocking(move || spell_win::misspelled(words, lang, own.as_deref())).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn spell_suggest(word: String, lang: Option<String>) -> Vec<String> {
+    let lang = spell_win::Lang::of(lang.as_deref());
+    tauri::async_runtime::spawn_blocking(move || spell_win::suggest(&word, lang).into_iter().take(6).collect()).await.unwrap_or_default()
+}
+
+/// "Přidat do slovníku": only on the student's click; into the Lab's file, not the Windows dictionary.
+#[cfg(windows)]
+#[tauri::command]
+async fn spell_learn(app: tauri::AppHandle, word: String) -> Result<(), String> {
+    let file = spell_words_file(&app).ok_or("Složku pro slovník se nepodařilo najít.")?;
+    tauri::async_runtime::spawn_blocking(move || spell_win::learn(&file, &word)).await.map_err(|e| e.to_string())?
+}
+
+/// "Ignorovat": until the program is closed; nothing is written.
+#[cfg(windows)]
+#[tauri::command]
+fn spell_ignore(word: String) {
+    spell_win::ignore(&word);
 }
 
 // ---------- importing: an Overleaf download or a git repository ----------
@@ -2429,7 +2732,8 @@ fn unzip_project(zip_path: &Path, parent: &Path) -> Result<PathBuf, String> {
         let entry = archive.by_index(i).map_err(|e| e.to_string())?;
         // enclosed_name refuses entries like ../../etc/passwd or absolute paths
         let Some(name) = entry.enclosed_name() else { continue };
-        if name.components().any(|c| c.as_os_str() == "__MACOSX") {
+        // A repository inside a ZIP could name programs for git to run (audit security-ipc-1); Overleaf never sends one.
+        if name.components().any(|c| c.as_os_str() == "__MACOSX" || c.as_os_str().eq_ignore_ascii_case(".git")) {
             continue;
         }
         let shown = entry.name().map(|n| n.into_owned()).unwrap_or_default();
@@ -2477,6 +2781,7 @@ async fn import_zip(app: tauri::AppHandle, zip: String, parent: String) -> Resul
         .map_err(|e| e.to_string())??;
     // Word mode opens only copies this app made itself.
     tauri::Manager::state::<hybrid_lab::LabRoot>(&app).remember(&project);
+    if let Ok(root_dir) = project.canonicalize() { trust::add(&app, &trust::key("foreign-settings", &root_dir, b"")); }
     Ok(project.to_string_lossy().into_owned())
 }
 
@@ -2983,9 +3288,9 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             initial_project, lab_start_writing, list_files, list_dirs, create_dir, rename_path, delete_path, import_files,
-            hybrid_lab::lab_analyze, hybrid_lab::lab_word_support, docx_import::docx_import, hybrid_lab::lab_crop, hybrid_lab::lab_asset, hybrid_lab::lab_import_image, hybrid_lab::lab_project_image, hybrid_lab::lab_numbers, hybrid_lab::lab_label, hybrid_lab::lab_sources, hybrid_lab::lab_sources_save,
+            hybrid_lab::lab_analyze, hybrid_lab::lab_word_support, docx_import::docx_import, hybrid_lab::lab_crop, hybrid_lab::lab_asset, hybrid_lab::lab_import_image, hybrid_lab::lab_project_image, hybrid_lab::lab_numbers, hybrid_lab::lab_label, hybrid_lab::lab_sources, hybrid_lab::lab_sources_save, tex_look::lab_tex_font, tex_look::lab_hyphenation,
             workspace::read_workspace_settings, workspace::write_workspace_settings,
-            compile_cancel, recovery::recovery_save, recovery::recovery_load, recovery::recovery_clear, recovery::recovery_list, workspace::create_template_project,
+            compile_cancel, recovery::recovery_save, recovery::recovery_load, recovery::recovery_clear, recovery::recovery_list, workspace::create_template_project, workspace::create_document, workspace::history_checkpoint,
             semester_edit::read_semester_details, semester_edit::save_semester_details,
             document_metadata::read_document_details, presentation_edit::save_presentation_details, thesis_edit::save_thesis_details,
             pdf_export::export_pdf,
@@ -2994,7 +3299,7 @@ pub fn run() {
             parse_notebook, run_notebook, generate_style,
             git_status, git_branch, git_overview, git_diff, git_commit, git_push, git_init, git_identity, search_project, read_settings, write_settings,
             kernel_start, kernel_run_cell, kernel_stop,
-            spell_available, spell_check, spell_suggest, spell_learn, fetch_bibtex, export_bundle, write_binary, copy_out, save_text,
+            spell_available, spell_check, spell_suggest, spell_learn, spell_ignore, fetch_bibtex, export_bundle, write_binary, copy_out, save_text,
             history_list, history_read, history_diff, import_zip, clone_project, file_sizes, zotero_get, install_tectonic,
             python_bin, check_tools, pty_start, pty_write, pty_resize, pty_kill,
             synctex_edit, synctex_view
@@ -3009,6 +3314,264 @@ mod tests {
 
     /// Tests that run the example's notebook or compile it share one folder; take turns.
     static EXAMPLE: Mutex<()> = Mutex::new(());
+
+    /// A folder of its own for a test, empty.
+    fn fresh(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tulwriter-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn settings(dir: &Path, main: &str, engine: &str, bibliography: Option<&str>) {
+        std::fs::create_dir_all(dir.join(".tulwriter")).unwrap();
+        let build = workspace::ProjectBuild { main: main.into(), engine: engine.into(), bibliography: bibliography.map(String::from), template: "test".into() };
+        std::fs::write(dir.join(tul_build::PROJECT_FILE), serde_json::to_vec_pretty(&build).unwrap()).unwrap();
+    }
+
+    /// Audit compile-1, 3, 5 and 9. Needs pdflatex and bibtex.
+    #[test]
+    fn the_list_of_references_follows_the_citations_and_their_files() {
+        if !has("pdflatex") || !has("bibtex") { return; }
+        let base = fresh("bib");
+        let dir = base.join("prace");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().to_string();
+        settings(&dir, "main.tex", "pdflatex", Some("bibtex"));
+        let doc = |body: &str, list: bool| std::fs::write(dir.join("main.tex"), format!("\\documentclass{{article}}\\begin{{document}}{body}{}\\end{{document}}\n",
+            if list { "\\bibliographystyle{plain}\\bibliography{literatura,../shared}" } else { "" })).unwrap();
+        std::fs::write(dir.join("literatura.bib"), "@book{a, title={Kniha A}, author={A, Jan}, year={2000}}\n").unwrap();
+        std::fs::write(base.join("shared.bib"), "@book{s, title={Puvodni}, author={S, Jan}, year={2001}}\n").unwrap();
+        let bbl = |stem: &str| std::fs::read_to_string(dir.join(format!("build/{stem}.bbl"))).ok();
+        let compile = || { let res = compile_blocking(&root, "main.tex").unwrap(); assert!(res.ok && res.pdf.is_some(), "{}", res.log); res.log };
+        // A template whose sample citation was taken out (and later its list too).
+        doc("Text.", true);
+        compile();
+        assert_eq!(bbl("main"), None);
+        doc("Text \\cite{a} a \\cite{s}.", true);
+        compile();
+        assert!(bbl("main").is_some_and(|b| b.contains("Kniha A") && b.contains("Puvodni")));
+        // A .bib outside the project corrected in another program.
+        std::fs::write(base.join("shared.bib"), "@book{s, title={Opraveny}, author={S, Jan}, year={2001}}\n").unwrap();
+        assert!(compile().contains("--- bibtex ---"));
+        assert!(bbl("main").is_some_and(|b| b.contains("Opraveny")));
+        assert!(compile().contains("nespouštěno"), "nothing changed, BibTeX is skipped");
+        doc("Text.", true);
+        compile();
+        assert_eq!(bbl("main"), None, "the old list must not stay in the PDF");
+        doc("Text.", false);
+        compile();
+        // A main file renamed in the app keeps its settings, and so its bibliography.
+        doc("Text \\cite{a}.", true);
+        rename_path(root.clone(), "main.tex".into(), "bakalarska-prace.tex".into()).unwrap();
+        assert_eq!(workspace::project_build(&dir).unwrap().unwrap().main, "bakalarska-prace.tex");
+        let res = compile_blocking(&root, "bakalarska-prace.tex").unwrap();
+        assert!(res.ok && bbl("bakalarska-prace").is_some_and(|b| b.contains("Kniha A")), "{}", res.log);
+        // A blank document says nothing about a bibliography; the citations decide.
+        settings(&dir, "bakalarska-prace.tex", "pdflatex", None);
+        std::fs::remove_dir_all(dir.join("build")).unwrap();
+        let res = compile_blocking(&root, "bakalarska-prace.tex").unwrap();
+        assert!(res.ok && bbl("bakalarska-prace").is_some(), "{}", res.log);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Audit compile-1 and security-ipc-2. Needs pdflatex and biber.
+    #[test]
+    fn biber_never_starts_a_program_of_the_project() {
+        if !has("pdflatex") || !has("biber") { return; }
+        let dir = fresh("biber-ž");
+        let root = dir.to_string_lossy().to_string();
+        settings(&dir, "main.tex", "pdflatex", Some("biber"));
+        std::fs::create_dir_all(dir.join("zdroje")).unwrap();
+        std::fs::create_dir_all(dir.join("build/.tulwriter-bib")).unwrap();
+        std::fs::write(dir.join("zdroje/čeština.bib"), "@book{a, title={Kniha A}, author={A, Jan}, year={2000}}\n").unwrap();
+        std::fs::create_dir_all(dir.join("build/diff/.tulwriter-bib")).unwrap();
+        std::fs::write(dir.join("build/diff/.tulwriter-bib/kpsewhich.exe"), "").unwrap();
+        // biber runs in an empty folder of ours (it starts kpsewhich.exe from the folder it runs in), with relative paths.
+        let bib = bibliography_command("biber", &dir, "build/diff", "diff").unwrap();
+        let bare = bib.get_current_dir().unwrap().to_path_buf();
+        assert_eq!(bare, dir.join("build/diff").join(".tulwriter-bib"));
+        assert_eq!(std::fs::read_dir(&bare).unwrap().count(), 0);
+        assert_eq!(bib.get_args().collect::<Vec<_>>(), ["--input-directory=../../..", "--output-directory=..", "../diff.bcf"]);
+        std::fs::write(dir.join("build/.tulwriter-bib/kpsewhich.exe"), "").unwrap();
+        std::fs::write(dir.join("main.tex"), "\\documentclass{article}\\usepackage[backend=biber]{biblatex}\\addbibresource{zdroje/čeština.bib}\\begin{document}\\cite{a}\\printbibliography\\end{document}\n").unwrap();
+        let res = compile_blocking(&root, "main.tex").unwrap();
+        assert!(res.ok && res.log.contains("--- biber ---"), "{}", res.log);
+        assert!(std::fs::read_to_string(dir.join("build/main.bbl")).unwrap().contains("Kniha A"));
+        assert!(!dir.join("build/.tulwriter-bib").exists());
+        // A thesis whose biblatex was taken out still compiles.
+        std::fs::write(dir.join("main.tex"), "\\documentclass{article}\\begin{document}Text.\\end{document}\n").unwrap();
+        let res = compile_blocking(&root, "main.tex").unwrap();
+        assert!(res.ok && !dir.join("build/main.bbl").exists(), "{}", res.log);
+        // One in the project folder itself is refused before anything starts.
+        std::fs::write(dir.join("kpsewhich.exe"), "").unwrap();
+        assert!(compile_blocking(&root, "main.tex").err().is_some_and(|e| e.contains("kpsewhich.exe")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit compile-4. Needs pdflatex.
+    #[test]
+    fn an_empty_document_never_shows_the_old_pdf() {
+        if !has("pdflatex") { return; }
+        let dir = fresh("empty");
+        let root = dir.to_string_lossy().to_string();
+        settings(&dir, "main.tex", "pdflatex", None);
+        std::fs::write(dir.join("main.tex"), "\\documentclass{article}\\begin{document}Stary text.\\end{document}\n").unwrap();
+        assert!(compile_blocking(&root, "main.tex").unwrap().ok);
+        std::fs::write(dir.join("main.tex"), "\\documentclass{article}\\begin{document}\\end{document}\n").unwrap();
+        let res = compile_blocking(&root, "main.tex").unwrap();
+        assert!(!res.ok && res.pdf.is_none(), "{}", res.log);
+        assert!(diagnostics_line(&res.log).contains("prázdný"), "{}", res.log);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The last error line of a log, as the list of problems shows it.
+    fn diagnostics_line(log: &str) -> &str {
+        log.lines().rev().find(|l| l.starts_with("! ")).unwrap_or("")
+    }
+
+    /// Audit compile-6. Needs latexdiff, latexpand, pdflatex and bibtex.
+    #[test]
+    fn a_comparison_has_its_list_of_references() {
+        if perl_tool("latexdiff").is_err() || perl_tool("latexpand").is_err() || !has("pdflatex") || !has("bibtex") { return; }
+        let dir = fresh("diff-bib");
+        let root = dir.to_string_lossy().to_string();
+        settings(&dir, "semestralni-prace.tex", "pdflatex", Some("bibtex"));
+        std::fs::write(dir.join("literatura.bib"), "@book{a, title={Kniha A}, author={A, Jan}, year={2000}}\n").unwrap();
+        let doc = |text: &str| format!("\\documentclass{{article}}\\begin{{document}}{text} \\cite{{a}}.\\bibliographystyle{{plain}}\\bibliography{{literatura}}\\end{{document}}\n");
+        std::fs::write(dir.join("semestralni-prace.tex"), doc("Puvodni veta")).unwrap();
+        let first = write_file_checked(&root, "semestralni-prace.tex", &doc("Puvodni veta"), None);
+        assert!(first.is_ok());
+        write_file_checked(&root, "semestralni-prace.tex", &doc("Nova veta"), None).unwrap();
+        let id = history_ids(&dir.canonicalize().unwrap(), "semestralni-prace.tex")[0];
+        let res = compile_diff_blocking(&root, "semestralni-prace.tex", &DiffBase { git: None, history: Some(id) }, &compile_run::Run::start()).unwrap();
+        assert!(res.ok && res.log.contains("--- bibtex ---"), "{}", res.log);
+        assert!(std::fs::read_to_string(dir.join("build/diff/diff.bbl")).unwrap().contains("Kniha A"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit security-ipc-1: what the app runs by itself in a repository never starts a program the repository names.
+    #[test]
+    fn a_repository_from_someone_else_runs_nothing_when_opened() {
+        let dir = fresh("git-foreign");
+        let root = dir.to_string_lossy().to_string();
+        if git_init(root.clone()).is_err() { return; }
+        let root_dir = dir.canonicalize().unwrap();
+        for (k, v) in [("user.email", "t@example.org"), ("user.name", "T")] { git_run(&root_dir, &["config", k, v]).unwrap(); }
+        std::fs::write(dir.join(".gitattributes"), "*.tex filter=x diff=y\n").unwrap();
+        std::fs::write(dir.join("main.tex"), "one\n").unwrap();
+        git_run(&root_dir, &["add", "-A"]).unwrap();
+        git_run(&root_dir, &["commit", "-q", "-m", "first"]).unwrap();
+        for (k, v) in [("core.fsmonitor", "echo x > marker-fsmonitor; false"), ("filter.x.clean", "echo x > marker-clean; cat"), ("filter.x.smudge", "cat"),
+            ("filter.x.required", "true"), ("diff.y.textconv", "echo x > marker-textconv; cat"), ("diff.external", "echo x > marker-external; true"),
+            ("log.showSignature", "true"), ("gpg.program", "echo x > marker-gpg; false")] {
+            git_run(&root_dir, &["config", k, v]).unwrap();
+        }
+        let hooks = dir.join(".git/hooks");
+        std::fs::write(hooks.join("post-index-change"), "#!/bin/sh\necho x > marker-hook-read\n").unwrap();
+        std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\necho x > marker-hook-commit\n").unwrap();
+        // Same size, later time: git has to read the file again.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.join("main.tex"), "two\n").unwrap();
+        std::fs::write(dir.join("new.tex"), "new\n").unwrap();
+        let changes = git_status(root.clone()).unwrap();
+        assert!(changes.iter().any(|c| c.path == "main.tex" && c.status == "M") && changes.iter().any(|c| c.path == "new.tex"), "{:?}", changes.iter().map(|c| &c.path).collect::<Vec<_>>());
+        let overview = tauri::async_runtime::block_on(git_overview(root.clone())).unwrap();
+        assert!(overview.repo && overview.log[0].subject == "first");
+        assert!(git_diff(root.clone(), "main.tex".into()).unwrap().contains("+two"));
+        assert!(git_diff(root.clone(), "new.tex".into()).unwrap().contains("+new"));
+        assert_eq!(git_branch(root.clone()).is_some(), true);
+        let ran: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("marker-")).collect();
+        assert!(ran.is_empty(), "{ran:?}");
+        // A commit asks first (ask_for_programs); once allowed, the user's own hooks and filters work as always.
+        let (names, _) = git_programs(&root_dir).unwrap().unwrap();
+        for name in ["filter.x.clean", "diff.y.textconv", "diff.external", "gpg.program", "hooks/pre-commit"] { assert!(names.contains(&name.to_string()), "{name}: {names:?}"); }
+        commit_all(&root_dir, "second", None, None).unwrap();
+        assert!(dir.join("marker-hook-commit").exists() && dir.join("marker-clean").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A repository laid out straight in the project folder, without .git, is not used at all.
+    #[test]
+    fn a_repository_without_its_folder_is_ignored() {
+        let dir = fresh("git-bare");
+        if git_init(dir.to_string_lossy().to_string()).is_err() { return; }
+        let git_dir = dir.join(".git");
+        for entry in std::fs::read_dir(&git_dir).unwrap().flatten() { std::fs::rename(entry.path(), dir.join(entry.file_name())).unwrap(); }
+        std::fs::remove_dir(&git_dir).unwrap();
+        std::fs::write(dir.join("config"), "[core]\n\tbare = false\n\tworktree = .\n\tfsmonitor = echo x > marker-bare; false\n").unwrap();
+        let _ = git_status(dir.to_string_lossy().to_string());
+        assert!(!dir.join("marker-bare").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_zip_brings_no_repository() {
+        use std::io::Write as _;
+        let base = fresh("unzip-git");
+        let zip_path = base.join("p.zip");
+        {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for name in ["main.tex", ".git/config", ".GIT/HEAD", "kapitoly/.git", "kapitoly/a.tex", "kapitoly/.Git/hooks/pre-commit", "digit/x.tex"] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(b"x").unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let dest = unzip_project(&zip_path, &base).unwrap();
+        let mut files = list_files(dest.to_string_lossy().to_string()).unwrap();
+        files.sort();
+        assert_eq!(files, ["digit/x.tex", "kapitoly/a.tex", "main.tex"]);
+        assert!(!dest.join(".git").exists() && !dest.join("kapitoly/.git").exists() && !dest.join("kapitoly/.Git").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// COMPILE-001/002 kept: an edit of the text alone is one TeX pass without the bibliography tool, a new citation brings
+    /// it back. Needs the TeX the templates are made for: cargo test -- --ignored templates_compile
+    #[test]
+    #[ignore]
+    fn templates_compile_once_after_an_edit_of_the_text() {
+        let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/templates");
+        for (zip, main, engine, tool, cite) in [("semester-tul.zip", "semestralni-prace.tex", "pdflatex", "bibtex", "\\cite{ukazka}"), ("thesis-tul.zip", "main.tex", "xelatex", "biber", "\\autocite{satrapa-manual}")] {
+            let base = fresh(&format!("speed-{engine}"));
+            let dir = unzip_project(&templates.join(zip), &base).unwrap();
+            let root = dir.to_string_lossy().to_string();
+            settings(&dir, main, engine, Some(tool));
+            let passes = |log: &str| 1 + log.matches("--- TUL Writer TeX pass ---").count();
+            let compile = || { let started = std::time::Instant::now(); let res = compile_blocking(&root, main).unwrap(); assert!(res.ok, "{}", res.log); (res.log, started.elapsed()) };
+            compile();
+            let source = std::fs::read_to_string(dir.join(main)).unwrap();
+            let edit = |text: &str| std::fs::write(dir.join(main), source.replacen("\\end{document}", &format!("{text}\n\\end{{document}}"), 1)).unwrap();
+            edit("Nová věta.");
+            let (log, took) = compile();
+            assert!(passes(&log) == 1 && log.contains("nespouštěno"), "{zip}: {} passes\n{log}", passes(&log));
+            edit(&format!("Nová věta {cite}."));
+            let (log, cited) = compile();
+            assert!(log.contains(&format!("--- {tool} ---")), "{zip}: {log}");
+            eprintln!("{zip}: edit {took:?}, new citation {cited:?}, {} passes", passes(&log));
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
+
+    /// Audit security-ipc-3: LuaLaTeX of MiKTeX lets a document rename and delete files anywhere; it waits for a yes.
+    #[test]
+    fn lualatex_of_miktex_waits_for_trust() {
+        let run = compile_run::Run::start();
+        if !tool_version("lualatex", &run).is_some_and(|v| v.contains("MiKTeX")) { return; }
+        let dir = fresh("lua");
+        settings(&dir, "main.tex", "lualatex", None);
+        std::fs::write(dir.join("main.tex"), "\\documentclass{article}\\begin{document}\\directlua{os.remove('../obet.txt')}\\end{document}\n").unwrap();
+        assert_eq!(compile_blocking(&dir.to_string_lossy(), "main.tex").err().as_deref(), Some(LUA_TRUST));
+        assert!(!dir.join("build/main.log").exists(), "the engine did not start");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn foreign_settings_do_not_compile_by_themselves() {
+        assert_eq!(without_auto_compile(r#"{"fontSize":14,"compileOnType":true,"compileOnSave":true}"#), r#"{"fontSize":14}"#);
+        assert_eq!(without_auto_compile("not json"), "not json");
+    }
 
     #[test]
     fn the_build_folder_gets_the_folders_of_the_chapters() {
@@ -3153,10 +3716,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let root = dir.to_string_lossy().to_string();
         for bad in ["", "../x", "a/b", "Preview", "a.b", &"x".repeat(65)] {
-            assert!(compile_snippet_blocking(&root, "", bad).is_err(), "accepted {bad:?}");
+            assert!(compile_snippet_blocking(&root, "", bad, &compile_run::Run::start()).is_err(), "accepted {bad:?}");
         }
         let source = "\\documentclass[tikz,border=6pt]{standalone}\n\\begin{document}\n\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}\n\\end{document}\n";
-        let res = compile_snippet_blocking(&root, source, "thumb-1").unwrap();
+        let res = compile_snippet_blocking(&root, source, "thumb-1", &compile_run::Run::start()).unwrap();
         assert!(res.ok, "snippet failed:\n{}", res.log);
         assert_eq!(res.pdf.as_deref(), Some("build/tikz/thumb-1.pdf"));
         let svg = |to: &str| tauri::async_runtime::block_on(pdf_to_svg(root.clone(), "build/tikz/thumb-1.pdf".into(), to.into()));
@@ -3186,8 +3749,9 @@ mod tests {
         git(&["commit", "-q", "-m", "first"]);
         std::fs::write(dir.join("sections/a.tex"), "A section, now longer.\n").unwrap();
 
-        assert!(compile_diff_blocking(&root, "main.tex", DiffBase { git: Some("--output=x".into()), history: None }).is_err());
-        let res = compile_diff_blocking(&root, "main.tex", DiffBase { git: Some("HEAD".into()), history: None }).unwrap();
+        let run = compile_run::Run::start();
+        assert!(compile_diff_blocking(&root, "main.tex", &DiffBase { git: Some("--output=x".into()), history: None }, &run).is_err());
+        let res = compile_diff_blocking(&root, "main.tex", &DiffBase { git: Some("HEAD".into()), history: None }, &run).unwrap();
         assert!(res.ok, "diff failed:\n{}", res.log);
         assert_eq!(res.pdf.as_deref(), Some("build/diff/diff.pdf"));
         let diff = std::fs::read_to_string(dir.join("build/diff/diff.tex")).unwrap();
@@ -3288,8 +3852,8 @@ mod tests {
         assert!(git_diff(root.clone(), "main.tex".into()).unwrap().contains("+one"));
 
         // Empty messages are refused; a real one commits everything.
-        assert!(tauri::async_runtime::block_on(git_commit(root.clone(), "  ".into(), None, None)).is_err());
-        tauri::async_runtime::block_on(git_commit(root.clone(), "First".into(), Some("Ada Lovelace".into()), Some("ada@example.org".into()))).unwrap();
+        assert!(commit_all(&root_dir, "  ", None, None).is_err());
+        commit_all(&root_dir, "First", Some("Ada Lovelace".into()), Some("ada@example.org".into())).unwrap();
         assert_eq!(git_text(&root_dir, &["log", "-1", "--pretty=%an <%ae>"]).as_deref(), Some("Ada Lovelace <ada@example.org>"));
         assert!(git_changes(&root_dir).is_empty());
 
@@ -3312,7 +3876,7 @@ mod tests {
         assert!(!spell::misspelled("training"));
         assert!(spell::misspelled("acuracy"));
         assert!(spell::suggest("acuracy").iter().any(|g| g == "accuracy"), "{:?}", spell::suggest("acuracy"));
-        assert_eq!(spell_check(vec!["loss".into(), "validaton".into()]), ["validaton"]);
+        assert_eq!(spell_check(vec!["loss".into(), "validaton".into()], None), ["validaton"]);
     }
 
     #[test]

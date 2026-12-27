@@ -367,7 +367,7 @@ export function createEditorState(doc: string, path: string, hooks: EditorHooks 
           hooks.onChange();
           outlineChanged();
         }
-        if (u.docChanged || u.selectionSet) document.dispatchEvent(new Event("hybrid-buffer"));
+        if (u.docChanged || u.selectionSet) document.dispatchEvent(new CustomEvent("hybrid-buffer", { detail: u }));
         reportCursor(u.view);
         if (u.docChanged || u.selectionSet) tikzChanged(u.view, u.docChanged);
         if (u.docChanged) focusChanged();

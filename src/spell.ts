@@ -5,15 +5,16 @@ import { Decoration, DecorationSet, ViewPlugin, ViewUpdate } from "@codemirror/v
 import { Extension, StateEffect, StateField } from "@codemirror/state";
 import { invoke } from "@tauri-apps/api/core";
 import { MenuItem, openContextMenu } from "./menubar";
-import { proseKind, spellWords } from "./prose";
+import { acceptedWord, OWN_WORD_EVENT, proseKind, sessionWords, spellWords } from "./prose";
 
 /** Turned on and off from settings. */
 export const spellPrefs = { on: true };
 
 // Answers are remembered for the session: a word is asked about once.
 const known = new Map<string, boolean>(); // word -> misspelled
-const ignored = new Set<string>();
 let available: boolean | null = null;
+/** Words per call of spell_check; under the limit of the Windows checker (spell_win.rs MAX_WORDS). */
+const SPELL_PART = 1000;
 
 const setMarks = StateEffect.define<DecorationSet>();
 const mark = Decoration.mark({ class: "cm-misspelled" });
@@ -37,12 +38,18 @@ async function check(view: EditorView, kind: "tex" | "plain") {
   const words = spellWords(text, kind);
   const unknown = [...new Set(words.map((w) => w.word).filter((w) => !known.has(w)))];
   if (unknown.length) {
-    const bad = new Set(await invoke<string[]>("spell_check", { words: unknown }).catch(() => [] as string[]));
-    for (const word of unknown) known.set(word, bad.has(word));
+    // A failed check (WORD-SPELL-001: Windows reports it) leaves the words unknown, to be asked about next time.
+    // In parts: Windows takes at most 5000 words a call, and a long chapter has more different ones (review).
+    for (let i = 0; i < unknown.length; i += SPELL_PART) {
+      const part = unknown.slice(i, i + SPELL_PART);
+      const answer = await invoke<string[]>("spell_check", { words: part }).catch(() => null);
+      const bad = new Set(answer ?? []);
+      if (answer) for (const word of part) known.set(word, bad.has(word));
+    }
   }
   if (view.state.doc.toString() !== text) return; // typed meanwhile; the next check will cover it
   const ranges = words
-    .filter((w) => known.get(w.word) && !ignored.has(w.word))
+    .filter((w) => known.get(w.word) && !acceptedWord(w.word))
     .map((w) => mark.range(w.from, w.to));
   view.dispatch({ effects: setMarks.of(Decoration.set(ranges)) });
 }
@@ -60,8 +67,11 @@ function wordAt(view: EditorView, pos: number): { from: number; to: number; word
 function checker(kind: "tex" | "plain") {
   return ViewPlugin.fromClass(class {
     timer: number | null = null;
+    // A word ignored or added here or in Word mode loses its underline.
+    readonly own = () => this.schedule(0);
     constructor(readonly view: EditorView) {
       this.schedule(300);
+      document.addEventListener(OWN_WORD_EVENT, this.own);
     }
     update(update: ViewUpdate) {
       if (update.docChanged) this.schedule(700);
@@ -73,6 +83,7 @@ function checker(kind: "tex" | "plain") {
       }, delay);
     }
     destroy() {
+      document.removeEventListener(OWN_WORD_EVENT, this.own);
       if (this.timer) clearTimeout(this.timer);
     }
   });
@@ -86,17 +97,21 @@ const corrections = EditorView.domEventHandlers({
     event.preventDefault();
     const { clientX, clientY } = event;
     invoke<string[]>("spell_suggest", { word: hit.word }).catch(() => [] as string[]).then((guesses) => {
-      const recheck = () => refreshSpelling(view);
+      const accept = (word: string) => { sessionWords.add(word); document.dispatchEvent(new CustomEvent(OWN_WORD_EVENT)); };
       const items: (MenuItem | "-")[] = guesses.length
         ? guesses.map((guess) => ({
             title: guess,
-            run: () => view.dispatch({ changes: { from: hit.from, to: hit.to, insert: guess }, userEvent: "input.replace" }),
+            // The suggestions come later than the click: in text that changed meanwhile other letters may stand there.
+            run: () => {
+              if (view.state.sliceDoc(hit.from, hit.to) !== hit.word) return;
+              view.dispatch({ changes: { from: hit.from, to: hit.to, insert: guess }, userEvent: "input.replace" });
+            },
           }))
-        : [{ title: "No suggestions", enabled: false }];
+        : [{ title: "Žádné návrhy", enabled: false }];
       items.push(
         "-",
-        { title: `Add “${hit.word}” to Dictionary`, run: async () => { await invoke("spell_learn", { word: hit.word }).catch(() => {}); known.set(hit.word, false); recheck(); } },
-        { title: "Ignore in This Session", run: () => { ignored.add(hit.word); recheck(); } },
+        { title: "Přidat do slovníku", run: async () => { if (await invoke("spell_learn", { word: hit.word }).then(() => true, () => false)) accept(hit.word); } },
+        { title: "Ignorovat", run: () => { void invoke("spell_ignore", { word: hit.word }).catch(() => {}); accept(hit.word); } },
       );
       openContextMenu(clientX, clientY, items);
     });

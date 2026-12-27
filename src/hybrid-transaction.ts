@@ -3,7 +3,7 @@ import { isolateHistory } from "@codemirror/commands";
 import { applyTransaction, type SourceEdit } from "./document-core";
 import { view } from "./editor";
 import { labDocument } from "./project";
-import { mainFile } from "./core";
+import { mainFile, wordStep } from "./core";
 import type { WorkFile } from "./word-files";
 
 export type HybridContext = NonNullable<ReturnType<typeof labDocument>>;
@@ -38,11 +38,13 @@ export function applyHybridEdits(captured:HybridContext, edits:SourceEdit[]) {
   view.dispatch({changes:real.map(e=>({from:e.from,to:e.to,insert:e.insert})),annotations:isolateHistory.of("full")});
   return true;
 }
-export function applyHybridEdit(captured:HybridContext, edit:SourceEdit, groupTyping=false) {
+/** `groupTyping`: "compose" = the next letter of the composition (an IME, a dead key) just written, always one step back with it. */
+export function applyHybridEdit(captured:HybridContext, edit:SourceEdit, groupTyping:boolean|"compose"=false) {
   if(!isCurrent(captured)) throw Error("Konflikt: změnil se zdroj nebo aktivní dokument.");
   const next=applyTransaction(captured.source,{base:captured.source,edits:[edit]});
   if(next===captured.source) return false;
-  view.dispatch({changes:{from:edit.from,to:edit.to,insert:edit.insert},annotations:groupTyping?CMTransaction.userEvent.of("input.type.word"):isolateHistory.of("full")});
+  view.dispatch({changes:{from:edit.from,to:edit.to,insert:edit.insert},annotations:groupTyping==="compose"?[CMTransaction.userEvent.of("input.type.compose"),wordStep.of(true)]:
+    groupTyping?CMTransaction.userEvent.of("input.type.word"):isolateHistory.of("full")});
   return true;
 }
 

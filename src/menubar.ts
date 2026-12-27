@@ -1,6 +1,11 @@
 // In-window menu bar. Menus are rebuilt from the command registry every time they open,
 // so enabled/checked state and dynamic submenus are always current.
+import { appearance } from "./appearance";
 import { formatKeys, getCommand, isEnabled } from "./commands";
+
+/** The size of the interface zooms the window: a place read from the browser has it, a place written gets it. */
+const seen = (el: Element) => { const r = el.getBoundingClientRect(), zoom = appearance.uiScale || 1; return { left: r.left / zoom, right: r.right / zoom, top: r.top / zoom, bottom: r.bottom / zoom }; };
+const room = () => ({ width: window.innerWidth / (appearance.uiScale || 1), height: window.innerHeight / (appearance.uiScale || 1) });
 
 export interface MenuItem {
   title: string;
@@ -88,10 +93,10 @@ export function createMenubar(bar: HTMLElement, menus: Menu[]) {
     const item = items.get(row);
     if (!item?.submenu) return;
     closeSub();
-    const r = row.getBoundingClientRect();
+    const r = seen(row);
     sub = build(item.submenu, true);
     document.body.appendChild(sub);
-    const left = r.right + sub.offsetWidth > window.innerWidth ? r.left - sub.offsetWidth + 4 : r.right - 4;
+    const left = r.right + sub.offsetWidth > room().width ? r.left - sub.offsetWidth + 4 : r.right - 4;
     sub.style.left = `${Math.max(4, left)}px`;
     sub.style.top = `${r.top - 5}px`;
     row.setAttribute("aria-expanded", "true");
@@ -166,10 +171,10 @@ export function createMenubar(bar: HTMLElement, menus: Menu[]) {
   function show(i: number, activateFirst = false) {
     close();
     open = i;
-    const r = titles[i].getBoundingClientRect();
+    const r = seen(titles[i]);
     panel = build(menus[i].entries);
     document.body.appendChild(panel);
-    panel.style.left = `${Math.max(4, Math.min(r.left, window.innerWidth - panel.offsetWidth - 4))}px`;
+    panel.style.left = `${Math.max(4, Math.min(r.left, room().width - panel.offsetWidth - 4))}px`;
     panel.style.top = `${r.bottom + 4}px`;
     titles[i].setAttribute("aria-expanded", "true");
     if (activateFirst) setActive(panel, rows(panel)[0] ?? null);
@@ -315,8 +320,9 @@ export function openContextMenu(x: number, y: number, entries: (MenuItem | "-")[
 
   el.addEventListener("contextmenu", (e) => e.preventDefault());
   document.body.appendChild(el);
-  el.style.left = `${Math.max(4, Math.min(x, window.innerWidth - el.offsetWidth - 4))}px`;
-  el.style.top = `${Math.max(4, Math.min(y, window.innerHeight - el.offsetHeight - 4))}px`;
+  const zoom = appearance.uiScale || 1, { width, height } = room();
+  el.style.left = `${Math.max(4, Math.min(x / zoom, width - el.offsetWidth - 4))}px`;
+  el.style.top = `${Math.max(4, Math.min(y / zoom, height - el.offsetHeight - 4))}px`;
   window.addEventListener("keydown", onKey, true);
   // deferred, so the click that opened the menu doesn't immediately close it
   setTimeout(() => document.addEventListener("pointerdown", onOutside, true));

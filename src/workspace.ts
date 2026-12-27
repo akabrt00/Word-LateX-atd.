@@ -156,7 +156,8 @@ ${semesterFields}
     field("#workspace-directory").textContent = settings.documentsDir;
     field("#workspace-template-detail").textContent = starters.find(s => s.id === select.value)?.detail ?? "";
     // WORD-HINT-001: whether the new work can be written in Word mode, said before it is made.
-    field("#workspace-template-word").textContent = wordTemplate(select.value) ? "Lze psát v režimu Word i LaTeX." : "Píše se v LaTeX režimu. Word režim zatím neumí prezentaci a poster.";
+    field("#workspace-template-word").textContent = !wordTemplate(select.value) ? "Píše se v LaTeX režimu. Word režim zatím neumí poster."
+      : select.value === "tul-presentation" ? "Lze psát v režimu Word i LaTeX. Ve Wordu píšete nadpisy a text snímků, jejich vzhled ukáže náhled PDF." : "Lze psát v režimu Word i LaTeX.";
     field("#workspace-template-word").classList.toggle("yes", wordTemplate(select.value));
     const destination = `${settings.documentsDir.replace(/[\\/]+$/, "")}${settings.documentsDir.includes("\\") ? "\\" : "/"}${folderName || "název dokumentu"}`;
     field("#workspace-destination").textContent = create ? destination : settings.documentsDir;

@@ -65,6 +65,7 @@ try {
   set("thesis-author", "Autorka DP");
   back();
   choose("tul-presentation");
+  check(field("workspace-template-word").classList.contains("yes") && /snímků/u.test(field("workspace-template-word").textContent), "WORD-SLIDES-001: the presentation says it can be written in Word mode");
   await submit();
   check(field("template-title").value === "První dokument", "Presentation has independent title");
   set("template-authors", "První autor\nDruhá autorka");

@@ -6,7 +6,7 @@
 import { Fragment, type Mark, type Node, type Slice } from "prosemirror-model";
 import { TextSelection, type EditorState, type Transaction } from "prosemirror-state";
 import { ReplaceStep } from "prosemirror-transform";
-import { encodeInline, isReviewMark, wordSchema } from "./word-syntax.ts";
+import { encodeInline, isDisplayed, isReviewMark, wordSchema } from "./word-syntax.ts";
 import { optionsInfo, reviewAtom } from "./word-review.ts";
 
 export const trackOptions = (id: string) => `[id=${id}]`;
@@ -33,6 +33,9 @@ function inlineOf(slice: Slice): Fragment | null {
   return inline ? content : null;
 }
 const OBJECTS = new Set(["footnote", "math", "ref", "cite"]);
+/** The same objects written in a way the page does not know: the marks of `changes` cannot hold them, the PDF would fail. */
+const FRAGILE = /\\(?:footnote|footnotemark|footnotetext|[A-Za-z]*cite[A-Za-z]*|[A-Za-z]*ref|verb|lstinline|label|index|begin)(?![A-Za-z@])/u;
+const isObject = (n: Node) => OBJECTS.has(n.type.name) || (n.type === wordSchema.nodes.raw && (FRAGILE.test(n.attrs.source) || isDisplayed(n.attrs.source) || /\n[ \t]*\n/u.test(n.attrs.source)));
 
 /** The tracked form of an edit of the author `id`, or null when it stays as it is. Throws (with the reason shown to
  *  the author) when tracking cannot keep it honest. Only typing, deleting and pasting inside one paragraph are
@@ -65,14 +68,14 @@ export function trackTr(state: EditorState, tr: Transaction, id: string): Transa
   for (const n of removed) {
     if (n.type === wordSchema.nodes.raw && reviewAtom(n.attrs.source)) throw Error("Při sledování změn nejde mazat přes komentář nebo jinou změnu. Přijměte nebo vyřešte ji v kartě Revize.");
     if (n.marks.some(m => m.type === wordSchema.marks.highlight)) throw Error("Text s komentářem se při sledování změn nemaže. Komentář nejdřív vyřešte.");
-    if (OBJECTS.has(n.type.name)) throw Error("Citaci, odkaz, poznámku nebo vzorec při sledování změn nemažte. Vypněte sledování, nebo je smažte v LaTeX režimu.");
+    if (isObject(n) && !ownAdded(n, id)) throw Error("Citaci, odkaz, poznámku nebo vzorec při sledování změn nemažte. Vypněte sledování, nebo je smažte v LaTeX režimu.");
   }
   for (const n of removed) if (n.type === wordSchema.nodes.hard_break && !ownAdded(n, id)) throw Error("Zalomení řádku se při sledování změn nemaže. Vypněte sledování, nebo ho smažte v LaTeX režimu.");
   for (const n of added) {
     if (n.type === wordSchema.nodes.hard_break) throw Error("Vkládaný text má víc řádků. Při sledování změn vložte text bez zalomení.");
     if (n.type === wordSchema.nodes.raw && reviewAtom(n.attrs.source)) throw Error("Vkládaný text obsahuje komentář nebo sledovanou změnu. Vložte ho po vypnutí sledování změn.");
     if (n.marks.some(m => m.type === wordSchema.marks.highlight)) throw Error("Do textu s komentářem se při sledování změn nepíše. Pište vedle, nebo komentář vyřešte.");
-    if (OBJECTS.has(n.type.name)) throw Error("Vkládaný text obsahuje citaci, odkaz, poznámku nebo vzorec. Vložte ho po vypnutí sledování změn.");
+    if (isObject(n) && !ownAdded(n, id)) throw Error("Vkládaný text obsahuje citaci, odkaz, poznámku nebo vzorec. Vložte ho po vypnutí sledování změn.");
   }
   // Inside one's own insertion an edit is just an edit (also deleting it again).
   const gone = removed.filter(n => !ownAdded(n, id));

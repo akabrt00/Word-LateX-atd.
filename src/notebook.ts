@@ -12,6 +12,7 @@ import { compile, saveFile } from "./build";
 import { $, current, dirty, ICON_CLOSE, ICON_PLAY, mainFile, root, setDirty, setStatus } from "./core";
 import { editorPrefs, editorTheme, floatingTooltips, gruvbox, numberGutter, view, vimKeys } from "./editor";
 import { openFile, save, setMainView } from "./project";
+import { changeFile } from "./external-write";
 import { renderMarkdown } from "./markdown";
 import { reportCursor } from "./statusbar";
 import { CellResult, IpynbCell, IpynbDoc, NotebookCell, NotebookInfo } from "./types";
@@ -483,20 +484,20 @@ export async function insertFigureIntoPaper(cell: NotebookCell) {
 
   const label = id.replace(/^fig[-_:]?/, "") || id;
   const block = `\\begin{figure}[ht]\n  \\centering\n  \\nbfig{${id}}\n  \\caption{}\n  \\label{fig:${label}}\n\\end{figure}\n\n`;
-  // Either package defines \nbfig; papyrus-figures is the name from before the rename.
-  if (!/\\usepackage(\[[^\]]*\])?\{(scribe|papyrus)-figures\}/.test(tex)) {
-    tex = tex.replace(/\\begin\{document\}/, (m) => `\\usepackage{scribe-figures}\n${m}`);
-  }
-  const end = tex.lastIndexOf("\\end{document}");
-  tex = end === -1 ? tex.replace(/\n*$/, "\n\n") + block : tex.slice(0, end) + block + tex.slice(end);
-
   try {
-    await invoke("write_file", { root, rel: mainFile, content: tex });
+    await changeFile(mainFile, (tex) => {
+      // Either package defines \nbfig; papyrus-figures is the name from before the rename.
+      if (!/\\usepackage(\[[^\]]*\])?\{(scribe|papyrus)-figures\}/.test(tex)) {
+        tex = tex.replace(/\\begin\{document\}/, (m) => `\\usepackage{scribe-figures}\n${m}`);
+      }
+      const end = tex.lastIndexOf("\\end{document}");
+      return end === -1 ? tex.replace(/\n*$/, "\n\n") + block : tex.slice(0, end) + block + tex.slice(end);
+    });
     try { await invoke("generate_style", { root }); } catch { /* already there */ }
     await showFigureInPaper(id);
     setStatus(`Added ${id} to ${mainFile}`, "ok");
   } catch (e) {
-    setStatus(`Couldn't update ${mainFile}: ${e}`, "err");
+    setStatus(`Couldn't update ${mainFile}: ${e instanceof Error ? e.message : e}`, "err");
   }
 }
 

@@ -14,22 +14,34 @@ const browser = process.env.TUL_WRITER_TEST_BROWSER || [
 ].find(existsSync);
 if (!browser) throw new Error("Set TUL_WRITER_TEST_BROWSER to a Chromium browser executable.");
 const scenario = process.argv[2] || "workspace-wizard";
-if (!["workspace-wizard", "document-metadata", "document-workflow", "project-opening", "start-screen"].includes(scenario)) throw Error("Unknown browser scenario.");
+if (!["workspace-wizard", "document-metadata", "document-workflow", "project-opening", "start-screen", "persistence", "word-spell", "thesis-check", "thesis-check-app", "word-slides", "page-look", "page-sheets"].includes(scenario)) throw Error("Unknown browser scenario.");
+// These scenarios run the whole application (only the Tauri commands are replaced).
+const wholeApp = ["persistence", "thesis-check-app", "word-slides", "page-look", "page-sheets"].includes(scenario);
+// page-look: fonts and hyphenation patterns come from the installed TeX Live; without it the scenario says so and is skipped.
+const texmf = [process.env.TUL_WRITER_TEST_TEXMF, ...["2026", "2025", "2024", "2023"].map(year => `C:/texlive/${year}/texmf-dist`)].find(dir => dir && existsSync(dir));
+const texFile = name => texmf && /^[\w.-]+$/.test(name) && join(texmf, name.endsWith(".otf") ? "fonts/opentype/public/lm" : name.endsWith(".tfm") ? "fonts/tfm/public/lm" : "tex/generic/hyph-utf8/patterns/txt", name);
 const profile = await mkdtemp(join(tmpdir(), "tul-wizard-test-"));
 const server = await createServer({
   configFile: false,
   cacheDir: join(profile, "vite-cache"),
-  optimizeDeps: { noDiscovery: true, include: ["@tauri-apps/api/core", "@tauri-apps/plugin-dialog", "@tauri-apps/plugin-opener"] },
+  // The persistence scenario runs the whole application, so every package it imports is prepared.
+  optimizeDeps: wholeApp ? { entries: ["index.html"] } : { noDiscovery: true, include: ["@tauri-apps/api/core", "@tauri-apps/plugin-dialog", "@tauri-apps/plugin-opener"] },
   server: { host: "127.0.0.1", port: 0, open: false },
   plugins: [{
     name: "metadata-editor-test-adapters",
     enforce: "pre",
+    configureServer(server) {
+      if (["page-look", "page-sheets"].includes(scenario)) server.middlewares.use("/@tex/", async (request, response) => {
+        try { response.end(await readFile(texFile(decodeURIComponent(request.url.slice(1))))); }
+        catch { response.statusCode = 404; response.end(); }
+      });
+    },
     resolveId(source, importer) {
       const file = importer?.split("?")[0].replaceAll("\\", "/");
-      if (scenario === "project-opening" && file?.endsWith("/src/project.ts") && !["@tauri-apps/api/core", "@tauri-apps/plugin-dialog", "./core", "./document-files", "./document-progress", "./paper"].includes(source)) return resolve("tests/browser/project-opening-mocks.ts");
+      if (scenario === "project-opening" && file?.endsWith("/src/project.ts") && !["@tauri-apps/api/core", "@tauri-apps/plugin-dialog", "./core", "./document-files", "./document-progress", "./paper", "./word-pending"].includes(source)) return resolve("tests/browser/project-opening-mocks.ts");
       if (file?.endsWith("/src/workspace.ts") && source === "./project") return resolve("tests/browser/workspace-opening-mocks.ts");
-      if (file?.endsWith("/src/build.ts") && ["./editor", "./welcome", "./problems", "./project", "./settings", "./split", "./texindex", "./sidebar"].includes(source)) return resolve("tests/browser/workflow-mocks.ts");
-      if (file?.endsWith("/src/preview.ts") && ["./appearance", "./darkpdf", "./editor", "./layout", "./project"].includes(source)) return resolve("tests/browser/workflow-mocks.ts");
+      if (!wholeApp && file?.endsWith("/src/build.ts") && ["./editor", "./welcome", "./problems", "./project", "./settings", "./split", "./texindex", "./sidebar"].includes(source)) return resolve("tests/browser/workflow-mocks.ts");
+      if (!wholeApp && file?.endsWith("/src/preview.ts") && ["./appearance", "./darkpdf", "./editor", "./layout", "./project"].includes(source)) return resolve("tests/browser/workflow-mocks.ts");
       if (importer?.split("?")[0].replaceAll("\\", "/").endsWith("/src/document-metadata.ts") && ["./core", "./project", "./split", "./sidebar"].includes(source)) {
         return resolve("tests/browser/metadata-editor-mocks.ts");
       }
@@ -57,12 +69,14 @@ try {
   if (!warmed.ok) throw Error(`Test page could not be prepared: ${warmed.status}`);
   await warmed.text();
   child = spawn(browser, [
-    "--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking",
+    "--headless=new", "--disable-gpu",
+    // With animations off in Windows the app draws style changes one frame later, and checks that read them at once would fail.
+    ...["page-look", "page-sheets"].includes(scenario) ? [] : ["--force-prefers-no-reduced-motion"], "--no-first-run", "--disable-background-networking",
     `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "about:blank",
   ], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
   child.stderr.on("data", chunk => { browserLog = (browserLog + chunk).slice(-4000); });
   child.on("error", error => { browserLog += String(error); });
-  const deadline = Date.now() + 90000;
+  const deadline = Date.now() + (["page-look", "page-sheets"].includes(scenario) ? 480000 : 90000);
   let port, browserEndpoint;
   while (Date.now() < deadline) {
     try {
@@ -100,6 +114,11 @@ try {
     if (message.id && pending.has(message.id)) {
       pending.get(message.id)(message); pending.delete(message.id);
     }
+    // page-look asks for real keys, mouse and composition: window.__input(JSON of {id, method, params}).
+    if (message.method === "Runtime.bindingCalled" && message.params.name === "__input") {
+      const { id, method, params } = JSON.parse(message.params.payload);
+      void send(method, params).then(() => send("Runtime.evaluate", { expression: `window.__inputDone(${id})` })).catch(() => {});
+    }
   };
   const send = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++nextId;
@@ -111,6 +130,7 @@ try {
   // the module loader and the first Runtime.evaluate command.
   await send("Page.enable");
   await send("Runtime.enable");
+  if (["page-look", "page-sheets"].includes(scenario)) await send("Runtime.addBinding", { name: "__input" });
   const navigation = await send("Page.navigate", { url });
   if (navigation.error || navigation.result?.errorText) throw Error(JSON.stringify(navigation));
   let result;
@@ -122,7 +142,8 @@ try {
   }
   if (!result) throw Error(`Browser did not report a result: ${browserLog}`);
   if (!result.ok) throw new Error(result.error);
-  console.log(`${scenario}: ${result.checks} browser checks passed.`);
+  if (result.skipped) console.log(`${scenario}: SKIPPED – ${result.skipped}`);
+  else console.log(`${scenario}: ${result.checks} browser checks passed.`);
   if (process.env.TUL_WRITER_TEST_SCREENSHOT === "1" && ["workspace-wizard", "document-workflow"].includes(scenario)) {
     await mkdir(resolve("output"), { recursive: true });
     await send("Emulation.setDeviceMetricsOverride", { width: 820, height: 620, deviceScaleFactor: 1, mobile: false });

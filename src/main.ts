@@ -10,6 +10,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { allCommands, formatKeys, installKeybindings, isEnabled, register, runCommand } from "./commands";
+import { gateWordMode } from "./command-modes";
 import { COMMAND_ICONS, ICONS } from "./icons";
 import { createMenubar, MenuEntry, openContextMenu } from "./menubar";
 import { closePalette, openPalette } from "./palette";
@@ -35,7 +36,7 @@ import { initHybridLab } from "./hybrid-lab";
 import { initHybridModes } from "./hybrid-modes";
 import { initWordChrome } from "./word-chrome";
 import { initWordBackstage } from "./word-backstage";
-import { importDocx } from "./docx-import-ui";
+import { importDocxChecked, slidesProject } from "./slides-guard";
 import { initWordCompile } from "./word-compile";
 import { openSnippetEditor } from "./snippets";
 import { initAppearanceControls, openThemeEditor, renderAppearanceControls, useThemeOfKind } from "./themeeditor";
@@ -45,6 +46,7 @@ import iconUrl from "../src-tauri/icons/icon.svg?url";
 import { addCitation, addFromZotero } from "./cite";
 import { exportForAnki, reviewCards } from "./cards";
 import { checkBeforeSubmitting } from "./check";
+import { openThesisCheck } from "./thesis-check-ui";
 import { newSketch } from "./sketch";
 import { editTable } from "./tables";
 import { previewTikz } from "./tikz";
@@ -135,7 +137,7 @@ register(
   { id: "file.notePdf", group: "Notes", title: "Export Note as PDF", run: exportNotePdf, enabled: () => isNote(activeEditor()?.dom.dataset.path) },
   { id: "file.open", group: "File", title: "Open Project…", keys: "Mod-o", run: openFolder },
   { id: "file.import", group: "File", title: "Import from Overleaf or Git…", run: importProject },
-  { id: "file.importDocx", group: "File", title: "Importovat z Wordu (.docx)…", enabled: hasProject, run: importDocx },
+  { id: "file.importDocx", group: "File", title: "Importovat z Wordu (.docx)…", enabled: () => hasProject() && !slidesProject(), run: importDocxChecked },
   { id: "file.newProject", group: "File", title: "Nový dokument…", run: () => newProject() },
   { id: "file.save", group: "File", title: "Uložit", keys: "Mod-s", run: saveFile, enabled: canSave },
   { id: "file.savePdf", group: "File", title: "Uložit PDF…", enabled: canExportPdf, run: downloadPdf },
@@ -196,6 +198,8 @@ register(
   { id: "view.history", group: "View", title: "Show History", enabled: hasProject, run: () => showSidebar("history") },
   { id: "edit.zotero", group: "Insert", title: "Citation from Zotero…", enabled: hasProject, run: addFromZotero },
   { id: "build.check", group: "Review", title: "Check Before Submitting", enabled: hasProject, run: checkBeforeSubmitting },
+  // WORD-CHECK-001: the Czech check for TUL papers; the English one above stays for arXiv and notebooks.
+  { id: "build.thesisCheck", group: "Review", title: "Kontrola před odevzdáním", enabled: hasProject, run: () => openThesisCheck() },
   { id: "build.installLatex", group: "Build", title: "Install LaTeX (Tectonic)…", run: installLatex },
   { id: "view.review", group: "View", title: "Show Review", enabled: hasProject, run: () => showSidebar("review") },
   { id: "file.upload", group: "File", title: "Upload Files…", enabled: hasProject, run: () => uploadFiles() },
@@ -276,6 +280,7 @@ register(
 );
 
 for (const command of allCommands()) command.icon = COMMAND_ICONS[command.id];
+gateWordMode(allCommands());
 
 // index.html writes shortcuts the Mac way; elsewhere they become Ctrl+…, and the title bar has
 // no traffic lights to make room for.
@@ -438,7 +443,7 @@ createMenubar($("menubar"), [
     entries: [
       "review.track", "review.comment", "-",
       "review.next", "review.accept", "review.reject", "review.acceptAll", "review.rejectAll", "review.hideInPdf", "-",
-      "build.check", "-", "build.compare", "file.response", "build.quoteChange",
+      "build.thesisCheck", "build.check", "-", "build.compare", "file.response", "build.quoteChange",
     ],
   },
   {

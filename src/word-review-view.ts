@@ -20,6 +20,8 @@ export function reviewView(source: string): HTMLElement | null {
     const note = shownNote(atom.note);
     dom.append(span("span", "lab-rev-bubble", "💬" + (atom.id ? " " + atom.id : "")));
     dom.title = `Komentář${who}: ${note}`;
+    // With a role the label is read, and not only the initials in the bubble.
+    dom.setAttribute("role", "img");
     dom.setAttribute("aria-label", `Komentář${who}: ${note}`);
   } else if (atom.kind === "deleted") {
     const text = plainText(atom.body) || "…";

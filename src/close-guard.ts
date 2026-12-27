@@ -4,6 +4,7 @@ import { dirty } from "./core";
 import { documentProgress } from "./document-progress";
 import { saveFile } from "./build";
 import { discardDrafts, journalNow } from "./recovery";
+import { commitPendingFields } from "./word-pending";
 import "./recovery.css";
 
 export type CloseChoice = "save" | "discard" | "cancel";
@@ -65,6 +66,7 @@ let asking = false;
 
 /** Answers whether the window may close now. */
 export async function confirmClose(): Promise<boolean> {
+  commitPendingFields();
   if (!hasUnsaved()) return true;
   if (asking) return false;
   asking = true;
@@ -88,6 +90,8 @@ export function initCloseGuard() {
   try {
     const appWindow = getCurrentWindow();
     void appWindow.onCloseRequested(async (event) => {
+      // Alt+F4 does not take the caret out of a table cell: its text is written first.
+      commitPendingFields();
       if (!hasUnsaved()) return; // Tauri closes the window itself
       event.preventDefault();
       if (await confirmClose()) await appWindow.destroy();

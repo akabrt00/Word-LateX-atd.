@@ -1,0 +1,133 @@
+<!doctype html><meta charset="utf-8">
+<link rel="stylesheet" href="/src/style.css"><link rel="stylesheet" href="/src/tul-writer.css"><link rel="stylesheet" href="/src/hybrid-lab.css">
+<script type="module">
+// WORD-CHECK-001 step 2: the results panel of "Kontrola před odevzdáním" in a real Chromium DOM (no desktop window).
+// The check itself runs on a small paper held in memory; the host that goes to a place is the test's own.
+const source = new DOMParser().parseFromString(await fetch("/index.html").then(r => r.text()), "text/html");
+source.querySelectorAll("script").forEach(script => script.remove());
+document.body.replaceChildren(...source.body.children);
+document.getElementById("welcome")?.classList.add("hidden");
+const result = document.createElement("pre"); result.id = "workspace-test-result"; result.textContent = "pending"; result.hidden = true; document.body.append(result);
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+try {
+  let checks = 0;
+  const check = (condition, message) => { if (!condition) throw Error(message); checks++; };
+  const until = async (test, message, ms = 4000) => { const end = Date.now() + ms; while (!test()) { if (Date.now() > end) throw Error(message); await sleep(20); } checks++; };
+  const ipc = [];
+  window.__TAURI_INTERNALS__ = { invoke: async command => { ipc.push(command); throw Error(`Unexpected IPC: ${command}`); } };
+  const { checkThesis, NOTE } = await import("/src/thesis-check.ts");
+  const { createThesisCheckPanel } = await import("/src/thesis-check-panel.ts");
+
+  // The ribbon button: first group of the Revize tab, a dialog opener with a Czech name.
+  const ribbon = document.getElementById("wv-check");
+  check(ribbon && ribbon.closest("#rb-panel-review") && ribbon.closest(".rb-group") === document.querySelector("#rb-panel-review > .rb-group"), "The check is the first group of the Revize tab");
+  check(ribbon.getAttribute("aria-label") === "Kontrola před odevzdáním" && ribbon.getAttribute("aria-haspopup") === "dialog" && !ribbon.disabled, "The ribbon button is named, opens a dialog and is enabled");
+
+  // A small paper: CRLF main file, one chapter, a reference without a target, a note, an unused source, a stale PDF (plus the size, for information).
+  const main = "\\documentclass{article}\r\n\\begin{document}\r\n\\input{kapitoly/uvod}\r\nViz obrázek~\\ref{fig:chybi}.\r\n% TODO: doplnit závěr\r\n\\bibliography{zdroje}\r\n\\end{document}\r\n";
+  const uvod = "Úvod práce \\cite{novak}.\n";
+  const bib = "@book{novak, title={Kniha}}\n@book{nepouzity, title={Jiná}}\n";
+  const texts = new Map([["main.tex", main], ["kapitoly/uvod.tex", uvod], ["zdroje.bib", bib]]);
+  const before = JSON.stringify([...texts]);
+  let fail = false, runs = 0;
+  const run = async () => {
+    runs++;
+    await sleep(30);
+    if (fail) throw Error("soubor nejde přečíst");
+    const res = checkThesis({ main: "main.tex", files: [{ path: "main.tex", text: main }, { path: "kapitoly/uvod.tex", text: uvod }], bibs: [{ path: "zdroje.bib", text: bib }],
+      projectFiles: [...texts.keys()], template: null, pdf: "stale" });
+    return { root: "C:/projekt", result: res, texts };
+  };
+  const reveals = [];
+  let actions = 0, lines = true;
+  const panel = createThesisCheckPanel({
+    run,
+    reveal: async (finding, at) => { reveals.push({ code: finding.code, file: finding.file, ...at }); return { note: "Ukazuji nejbližší text.", action: { label: "Ukázat ve zdrojovém textu", run: () => { actions++; } } }; },
+    showLines: () => lines,
+  });
+  const el = panel.element;
+  check(el.hidden && el.getAttribute("role") === "dialog" && document.getElementById(el.getAttribute("aria-labelledby")).textContent === "Kontrola před odevzdáním", "The panel is a named dialog, hidden at first");
+
+  // The ribbon is hidden outside Word mode, so a visible stand-in opens the panel here.
+  const opener = document.createElement("button"); opener.type = "button"; opener.textContent = "Kontrola"; opener.style.cssText = "position:fixed;left:8px;top:8px;z-index:2000";
+  document.body.append(opener);
+  opener.focus();
+  const opened = panel.open(opener);
+  check(!el.hidden && el.getAttribute("aria-busy") === "true" && /Kontroluji/.test(el.querySelector(".tc-summary").textContent), "While checking, the panel says so");
+  await opened;
+  check(el.getAttribute("aria-busy") === null, "The busy state ends");
+  const summary = el.querySelector(".tc-summary").textContent;
+  check(/^Nalezeno: 1 chyba, 2 upozornění, 2 informace\.$/.test(summary), "Summary with Czech counts: " + summary);
+  check([...el.querySelectorAll(".tc-count")].map(c => c.textContent).join("|") === "1 chyba|2 upozornění|2 informace", "Counts by severity");
+  const groups = [...el.querySelectorAll(".tc-group")];
+  check(groups.map(g => g.dataset.severity).join() === "chyba,upozornění,informace", "Groups go from errors to information");
+  check(groups.map(g => g.querySelector("summary").textContent).join("|") === "Chyby (1)|Upozornění (2)|Pro informaci (2)", "Each group says how many it holds");
+  check(groups.every(g => g.open), "The groups are open");
+  check(el.querySelector(".tc-note").textContent === NOTE, "The faculty disclaimer is shown");
+  const items = [...el.querySelectorAll(".tc-item")];
+  const stale = items.find(i => i.dataset.code === "pdf-zastarale");
+  check(stale && stale.tagName === "DIV", "A finding about the whole project is not a link");
+  const ref = items.find(i => i.dataset.code === "odkaz-bez-cile");
+  check(ref.tagName === "BUTTON" && document.activeElement === ref, "The first finding takes the focus");
+  check(ref.querySelector(".tc-where").textContent === "main.tex, řádek 4", "LaTeX mode shows the line: " + ref.querySelector(".tc-where").textContent);
+  check(!/\\[a-zA-Z]/.test(el.textContent), "No LaTeX commands in the panel");
+
+  // A click asks the host to go to the place (line and column of the CRLF text) and shows what it answered.
+  ref.click();
+  await until(() => reveals.length === 1, "The click goes to the place");
+  check(reveals[0].file === "main.tex" && reveals[0].line === 4 && reveals[0].col === "Viz obrázek~\\ref{".length, "Line and column of the reference: " + JSON.stringify(reveals[0]));
+  check(ref.getAttribute("aria-current") === "true", "The clicked finding is marked");
+  const outcome = el.querySelector(".tc-outcome");
+  await until(() => !outcome.hidden && outcome.textContent.includes("nejbližší"), "The host's note is shown");
+  outcome.querySelector(".tc-action").click();
+  check(actions === 1, "The further step runs on its button");
+  const todo = items.find(i => i.dataset.code === "poznamka-todo");
+  todo.click();
+  await until(() => reveals.length === 2, "A note is gone to as well");
+  check(reveals[1].line === 5 && reveals[1].col === 0, "The note's line: " + JSON.stringify(reveals[1]));
+  check(ref.getAttribute("aria-current") === null && todo.getAttribute("aria-current") === "true", "Only the last finding is marked");
+
+  // Keyboard: arrows go through group headings and findings, Home and End to the ends.
+  ref.focus();
+  ref.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  check(document.activeElement.tagName === "SUMMARY" && document.activeElement.parentElement.dataset.severity === "upozornění", "ArrowDown goes to the next group heading");
+  document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+  const stops = [...el.querySelectorAll("summary, button.tc-item")];
+  check(document.activeElement === stops.at(-1), "End goes to the last finding");
+  document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+  check(document.activeElement === stops[0], "Home goes to the first heading");
+
+  // Esc closes and gives the focus back to the button that opened the panel.
+  document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  check(el.hidden && document.activeElement === opener, "Esc closes and the focus returns to the opener");
+
+  // Word mode: no line numbers; opening again checks again.
+  lines = false;
+  await panel.open(opener);
+  check(runs === 2 && !el.hidden, "Opening again runs the check again");
+  check(el.querySelector('[data-code="odkaz-bez-cile"] .tc-where').textContent === "main.tex", "Word mode shows only the file");
+  check(el.querySelector('[data-code="nepouzity-zdroj"] .tc-where').textContent === "zdroje.bib", "A finding in the source list names its file");
+  el.querySelector(".tc-again").click();
+  check(el.querySelector(".tc-again").disabled, "Checking again: the button waits");
+  await until(() => runs === 3 && !el.querySelector(".tc-again").disabled, "Zkontrolovat znovu runs the check again");
+
+  // A failed check says why; nothing is shown as found.
+  fail = true;
+  el.querySelector(".tc-again").click();
+  await until(() => /^Kontrolu se nepodařilo dokončit: soubor nejde přečíst$/.test(el.querySelector(".tc-summary").textContent), "A failed check says why");
+  check(!el.querySelector(".tc-item") && el.querySelector(".tc-counts").hidden, "A failed check lists nothing");
+  fail = false;
+
+  // Closing while checking: the late result does not open the panel again.
+  const late = panel.open(opener);
+  el.querySelector(".tc-close").click();
+  await late;
+  check(el.hidden, "A result that comes after closing is dropped");
+
+  check(JSON.stringify([...texts]) === before, "The panel never changes the texts");
+  check(ipc.length === 0, "No real IPC was used: " + ipc.join());
+  result.textContent = JSON.stringify({ ok: true, checks });
+} catch (error) {
+  result.textContent = JSON.stringify({ ok: false, error: String(error?.stack || error) });
+}
+</script>

@@ -15,6 +15,7 @@ export const sideFile: string | null = null;
 export const listFiles = async () => [];
 export const settings = { compileOnSave: false, compileOnType: false };
 export const installLatex = async () => { workflow.calls.push("installLatex"); };
+export const installTectonic = async () => { workflow.calls.push("installTectonic"); return false; };
 export function setProblems(problems: { severity: string }[]) { workflow.problems = problems; }
 export const problemSummary = () => workflow.problems.some(p => p.severity === "error") ? "1 chyba" : "";
 export const refreshIndexSoon = () => {};

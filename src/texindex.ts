@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { NOTEBOOK_SOURCE, root, VIEWABLE } from "./core";
 import { findPictures } from "./tikzsource";
+import { resolveAll } from "./trackmarkup.ts";
 import { NotebookInfo } from "./types";
 
 export interface BibEntry { key: string; title: string; /** The .bib file it is in. */ file: string; /** 1-based. */ line: number; }
@@ -89,6 +90,8 @@ export interface OutlineItem {
   title: string;
   /** 1-based. */
   line: number;
+  /** WORD-SLIDES-001: the title of a slide (a beamer frame), listed as a heading one level below the last real one. */
+  slide?: true;
 }
 
 const HEADING_LEVEL: Record<string, number> = { part: 0, chapter: 1, section: 2, subsection: 3, subsubsection: 4, paragraph: 5 };
@@ -104,15 +107,16 @@ function braced(text: string, open: number): string {
   return text.slice(open + 1);
 }
 
-/** Readable text from a LaTeX fragment: formatting commands dropped, their contents kept. */
+/** Readable text from a LaTeX fragment: formatting commands dropped with their options, their contents kept. Tracked changes read as if accepted. */
 const plain = (tex: string) =>
-  tex.replace(/\\(?:label|ref|cite\w*)\{[^{}]*\}/g, "").replace(/\\[a-zA-Z]+\*?|[{}~]|\\\\/g, " ").replace(/\s+/g, " ").trim();
+  (/\\(?:added|deleted|replaced|comment|highlight)(?![a-zA-Z])/.test(tex) ? resolveAll(tex, true) : tex)
+    .replace(/\\(?:label|ref|cite\w*)\{[^{}]*\}/g, "").replace(/\\[a-zA-Z]+\*?(?:\[[^\[\]]*\](?=\{))?|[{}~]|\\\\/g, " ").replace(/\s+/g, " ").trim();
 
 /** Headings, floats and \\input lines of one file, in order. */
 export function scanOutline(tex: string): OutlineItem[] {
   const items: OutlineItem[] = [];
   const lines = stripComments(tex).split("\n");
-  let float: OutlineItem | null = null;
+  let float: OutlineItem | null = null, level = 1, slides = 0;
   lines.forEach((text, i) => {
     const line = i + 1;
     const heading = /\\(part|chapter|section|subsection|subsubsection|paragraph)\*?(?:\[[^\]]*\])?\{/.exec(text);
@@ -121,6 +125,19 @@ export function scanOutline(tex: string): OutlineItem[] {
       const rest = lines.slice(i, i + 4).join(" ");
       const title = plain(braced(rest, rest.indexOf("{", rest.indexOf(heading[0]))));
       items.push({ kind: "heading", level: HEADING_LEVEL[heading[1]], title: title || heading[1], line });
+      level = HEADING_LEVEL[heading[1]];
+    }
+    // WORD-SLIDES-001: a slide by its title: \begin{frame}<…>[…]{title}, or \frametitle{…} on one of the next lines.
+    const frame = /\\begin\{frame\}((?:\s*<[^<>\n]*>)?(?:\s*\[[^\]\n]*\]){0,2})\s*/.exec(text);
+    if (frame) {
+      slides++;
+      const after = frame.index + frame[0].length;
+      let title = text[after] === "{" ? plain(braced(lines.slice(i, i + 4).join(" "), after)) : "";
+      if (text[after] !== "{") {
+        const rest = lines.slice(i, i + 4).join(" "), at = rest.search(/\\frametitle\s*\{/), end = rest.indexOf("\\end{frame}");
+        if (at >= 0 && (end < 0 || at < end)) title = plain(braced(rest, rest.indexOf("{", at)));
+      }
+      items.push({ kind: "heading", level: level + 1, title: title || `Snímek ${slides}`, line, slide: true });
     }
     const input = /\\(?:input|include|subfile)\{([^{}]+)\}/.exec(text);
     if (input) items.push({ kind: "input", level: 0, title: input[1].trim(), line });

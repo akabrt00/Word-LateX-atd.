@@ -5,6 +5,7 @@ import { view } from "./editor";
 import { ICONS } from "./icons";
 import { revealLine } from "./project";
 import { OutlineItem, scanOutline } from "./texindex";
+import { emptyOutlineText } from "./ux-texts";
 
 interface Entry extends OutlineItem { file: string; }
 
@@ -80,7 +81,7 @@ export async function renderOutline() {
   if (!entries.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = note ? "No headings yet. Lines starting with # show up here." : "No sections yet. Headings like \\section{…} in the paper show up here.";
+    empty.textContent = emptyOutlineText(document.documentElement.dataset.labMode, !!note);
     panel.replaceChildren(empty);
     return;
   }
@@ -126,6 +127,8 @@ export function outlineChanged() {
 }
 
 changeListeners.push(outlineChanged);
+// the empty pane's hint depends on the mode
+document.addEventListener("lab-mode", () => { if (visible()) renderOutline().catch(() => {}); });
 
 // Collapsed stays collapsed between launches.
 try {

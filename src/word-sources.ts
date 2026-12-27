@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { documentProgress } from "./document-progress";
 import { el, button as plainButton, modal, row, segmented } from "./word-insert";
 import { showMenu } from "./word-refs";
+import { reloadSide, saveSide, sideFile } from "./split";
 import { addEntry, authorsOf, editEntry, importValues, KINDS, kindOf, placeOf, readBib, readValues, shortName, titleOf, type BibEntry, type Kind, type Values } from "./word-bib";
 import { citeKeys, citeText, NO_SETUP, type Cite, type CiteCommand, type CiteSetup } from "./word-cite";
 import type { NumberState } from "./word-numbers";
@@ -13,7 +14,7 @@ import type { CiteClick } from "./word-edit";
 export type SourceFile = { rel: string; text: string; revision: string; problem: string | null };
 type Source = { entry: BibEntry; file: SourceFile };
 let files: SourceFile[] = [], home: string | null = null, setup: CiteSetup = NO_SETUP, sources = new Map<string, Source>(), ready = false;
-let numbers = new Map<string, string>(), state: NumberState = "none";
+let numbers = new Map<string, string>(), state: NumberState = "none", counted = false;
 
 /** What stands for one source in a citation. */
 function mark(key: string): string {
@@ -34,14 +35,15 @@ export function paintCite(dom: HTMLElement) {
   const how = lost ? "" : !list.every(k => numbers.has(k)) ? setup.numeric && known() ? "new" : "name" : state === "current" ? "now" : "old";
   const title = lost ? "Zdroj chybí v seznamu · kliknutím citaci změníte" :
     list.map(k => { const s = sources.get(k); return s ? [authorsOf(s.entry), titleOf(s.entry)].filter(Boolean).join(": ") : k; }).join("\n") +
-    (how === "new" ? "\nČíslo doplní příští překlad" : how === "old" ? "\nČíslo z minulého překladu, může se změnit" : "") + "\nKliknutím otevřete nabídku";
+    (how === "new" ? "\nČíslo doplní příští překlad" : how === "old" ? counted ? "\nČíslo spočítané z textu, potvrdí ho příští překlad" : "\nČíslo z minulého překladu, může se změnit" : "") + "\nKliknutím otevřete nabídku";
   if (dom.textContent !== text) dom.textContent = text;
   dom.dataset.number = how;
   dom.classList.toggle("missing", lost);
   if (dom.title !== title) dom.title = title;
 }
-export function paintCites(blocks: HTMLElement, cites: [string, string][] | null, now: NumberState) {
-  numbers = new Map(); state = now;
+/** `own`: the numbers were counted from the text (page-sources.ts), not read from the last compile. */
+export function paintCites(blocks: HTMLElement, cites: [string, string][] | null, now: NumberState, own = false) {
+  numbers = new Map(); state = now; counted = own;
   // A source with two different numbers (a list in each chapter) has none here.
   const twice = new Set<string>();
   for (const [key, number] of setup.numeric ? cites ?? [] : []) { if ((numbers.get(key) ?? number) !== number) twice.add(key); numbers.set(key, number); }
@@ -49,6 +51,10 @@ export function paintCites(blocks: HTMLElement, cites: [string, string][] | null
   blocks.querySelectorAll<HTMLElement>(".lab-cite").forEach(paintCite);
 }
 export const citeSetupNow = () => setup;
+/** All sources of the paper, in the order of their files; null when some of them may be elsewhere. */
+/** The keys the whole paper cites, as one text to compare; null while no paper is open. */
+export const citedKeys = () => host ? [...host.cited()].sort().join("|") : null;
+export const allSources = (): BibEntry[] | null => known() ? [...sources.values()].map(s => s.entry) : null;
 export function setSources(next: SourceFile[], how: CiteSetup, root: string) {
   files = next; setup = how; home = root; ready = true; sources = new Map(); otherNames = false;
   for (const file of files) for (const entry of readBib(file.text)) {
@@ -80,9 +86,12 @@ const bad = (problem: unknown) => {
 async function save(file: SourceFile, content: string, root: string | null): Promise<void> {
   if (!root || host?.root() !== root) throw Error("Dokument se mezitím zavřel.");
   if (host!.editing() === file.rel) throw Error(`Soubor ${file.rel} máte otevřený v editoru. Vraťte se k textu práce.`);
+  // persistence-09: a .bib open beside the paper is saved first and shows the new entry afterwards.
+  if (file.rel === sideFile) await saveSide();
   try { await invoke("lab_sources_save", { root, rel: file.rel, content, revision: file.revision }); }
   catch (e) { if (String(e).startsWith("FILE_CONFLICT")) await host!.reload().catch(() => {}); throw e; }
   documentProgress.invalidate();
+  await reloadSide(file.rel);
   await host!.reload();
 }
 

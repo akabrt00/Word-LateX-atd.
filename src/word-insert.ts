@@ -1,33 +1,39 @@
 // WORD-INSERT-001: the Insert tab (karta Vložení) of Word mode and how inserted objects look on the page.
 // Everything ends as one source edit through the host (one Ctrl+Z); the LaTeX forms live in word-objects.ts.
 import "./word-insert.css";
-import katex from "katex";
+import { drawMath } from "./word-math";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { wordSchema } from "./word-syntax";
 import { loadMathLive } from "./equation";
 import type { AtomEdit, WordBlock } from "./word-edit";
 import {
-  encodeObject, fromVisual, mathOk as defaultMathOk, newTable, MAX_COLUMNS, MAX_ROWS, WIDTHS,
-  type Align, type EquationObject, type FigureObject, type Placement, type TableObject, type Width, type WordObject,
+  encodeObject, fromVisual, mathOk as defaultMathOk, newTable, repairNote, repairTable, MAX_COLUMNS, MAX_ROWS, WIDTHS,
+  type Align, type EquationObject, type FigureObject, type FixedCell, type Placement, type TableObject, type Width, type WordObject,
 } from "./word-objects";
 import { alignHere, boldAt, cellAlignAt, insertColumn, insertRow, mergeRight, removeColumn, removeRow, spanAt, splitCell, startOf, toggleBold, toggleHeader } from "./word-table";
+import { holdsTyped } from "./word-pending";
+import { nextTab } from "./word-tabs";
 
 export type InsertHost = {
   /** The text block with the caret, if any. */
   current(): WordBlock | undefined;
   /** True when the caret is in a table, figure or equation: a new object then goes after it. */
   inObject(): boolean;
+  /** True, with the reason in the note, while changes are tracked: such an object would be refused, so its dialog is not opened at all. */
+  refused?(): boolean;
   /** Puts one object line at the caret (splitting the paragraph) or after the object, as one source edit. */
   insertBlock(line: string): boolean;
   note(message: string): void;
   root(): string | null;
 };
 export type ObjectHost = {
-  /** Replaces this object's source line; an empty string removes the object. Says whether it is in the source. */
-  replace(line: string): boolean;
+  /** Replaces this object's source line; an empty string removes the object. Says whether it is in the source.
+   *  "quiet": the page shows the change already (text still being typed), so it is not drawn again. */
+  replace(line: string, quiet?: boolean): boolean;
   root(): string | null;
-  note(message: string): void;
+  /** "keep": the page is about to be drawn again and the message must outlive it. */
+  note(message: string, keep?: boolean): void;
 };
 
 const NEWPAGE = String.raw`\newpage`;
@@ -53,6 +59,14 @@ export const button = (text: string, props: Record<string, unknown> = {}) => el(
 
 // ---------- dialogs ----------
 let dialog: HTMLDialogElement | null = null;
+/** The text, cell or caption written in last. A closed dialog or menu gives it the keyboard back, as Word does, and not the ribbon. */
+let lastText: HTMLElement | null = null;
+function backToText() {
+  // The browser gives the keyboard back while the dialog leaves, and its caret can stay outside the text: letters would be lost.
+  const now = document.activeElement, lost = !!lastText && now === lastText && !lastText.contains(getSelection()?.anchorNode ?? null);
+  if (lost) lastText!.blur();
+  if (lastText?.isConnected && (lost || !now || now === document.body || now.closest("#word-toolbar,.wi-popup"))) lastText.focus({ preventScroll: true });
+}
 export function modal(title: string, body: HTMLElement, okLabel: string, onOk: () => string | null, extra?: HTMLButtonElement, canClose = () => true) {
   dialog?.remove();
   const own = dialog = el("dialog", { id: "wi-dialog", className: "wi-dialog" });
@@ -63,7 +77,7 @@ export function modal(title: string, body: HTMLElement, okLabel: string, onOk: (
   const buttons = el("div", { className: "wi-buttons" }, ...(extra ? [extra] : []), cancel, ok);
   dialog.append(el("h2", { textContent: title }), body, error, buttons);
   document.body.append(dialog);
-  const close = () => { own.close(); own.remove(); if (dialog === own) dialog = null; };
+  const close = () => { own.close(); own.remove(); if (dialog === own) dialog = null; backToText(); };
   cancel.onclick = () => { if (canClose()) close(); };
   own.addEventListener("cancel", e => { if (canClose()) close(); else e.preventDefault(); });
   ok.onclick = () => {
@@ -120,7 +134,7 @@ export function equationDialog(initial: { tex: string; kind: "numbered" | "displ
     const tex = input.value.trim();
     if (!tex) { preview.textContent = "Napište vzorec, náhled se ukáže tady."; return; }
     if (!mathOk(tex)) { preview.textContent = "Tento zápis Lab nepřijme (nepovolený příkaz, $, % nebo neuzavřená závorka)."; return; }
-    preview.innerHTML = katex.renderToString(shown(tex), { throwOnError: false, displayMode: kind.get() !== "inline" });
+    preview.innerHTML = drawMath(shown(tex), kind.get() !== "inline");
   };
   // ACADEMIC-001: the formula drawn as on paper (MathLive, MIT, already used by LaTeX mode). The LaTeX box stays below
   // and is the value saved. Only a change in the visual box rewrites it, so an untouched formula keeps its bytes.
@@ -164,6 +178,11 @@ export function equationDialog(initial: { tex: string; kind: "numbered" | "displ
     mf.value = input.value;
     mf.addEventListener("input", () => { lastVisual = true; fromField(); });
     mf.addEventListener("focus", () => { lastVisual = true; });
+    // MathLive takes Escape for its command mode, where Tab does not leave the field either. It keeps it only to end a command (\alpha).
+    mf.addEventListener("keydown", e => {
+      if (e.key !== "Escape" || mf.mode === "latex") return;
+      e.preventDefault(); e.stopImmediatePropagation(); close();
+    }, true);
     visual.replaceChildren(mf);
     // Popovers and the menu live outside the modal dialog and would stay hidden behind it (set once it is in the page).
     try { mf.popoverPolicy = "off"; mf.menuItems = []; } catch (error) { console.warn("MathLive options", error); }
@@ -240,11 +259,11 @@ function figureDialog(host: InsertHost) {
 // ---------- ribbon ----------
 export function initWordInsert(host: InsertHost) {
   const home = document.getElementById("rb-tab-home"), insert = document.getElementById("rb-tab-insert");
-  const refs = document.getElementById("rb-tab-refs"), review = document.getElementById("rb-tab-review");
+  const refs = document.getElementById("rb-tab-refs"), review = document.getElementById("rb-tab-review"), view = document.getElementById("rb-tab-view");
   const panels = { home: document.getElementById("rb-panel-home"), insert: document.getElementById("rb-panel-insert"), refs: document.getElementById("rb-panel-refs"),
-    review: document.getElementById("rb-panel-review") };
-  if (!home || !insert || !refs || !review || !panels.home || !panels.insert || !panels.refs || !panels.review) return;
-  const tabs = { home, insert, refs, review };
+    review: document.getElementById("rb-panel-review"), view: document.getElementById("rb-panel-view") };
+  if (!home || !insert || !refs || !review || !view || !panels.home || !panels.insert || !panels.refs || !panels.review || !panels.view) return;
+  const tabs = { home, insert, refs, review, view };
   const select = (which: keyof typeof tabs) => {
     for (const name of Object.keys(tabs) as (keyof typeof tabs)[]) {
       tabs[name].setAttribute("aria-selected", String(which === name));
@@ -256,9 +275,19 @@ export function initWordInsert(host: InsertHost) {
   insert.onclick = () => select("insert");
   refs.onclick = () => select("refs");
   review.onclick = () => select("review");
-  // Keep the caret in the text while using the tab.
-  for (const b of [...panels.insert.querySelectorAll<HTMLButtonElement>("button"), ...panels.refs.querySelectorAll<HTMLButtonElement>("button"),
-    ...panels.review.querySelectorAll<HTMLButtonElement>("button")]) b.onmousedown = e => e.preventDefault();
+  view.onclick = () => select("view");
+  // Only the selected tab is in the Tab order; the arrows reach the others.
+  const names = Object.keys(tabs) as (keyof typeof tabs)[];
+  for (const name of names) tabs[name].addEventListener("keydown", e => {
+    const next = e.ctrlKey || e.altKey || e.metaKey ? null : nextTab(names, name, e.key);
+    if (!next) return;
+    e.preventDefault();
+    select(next);
+    tabs[next].focus();
+  });
+  // Keep the caret in the text while using the tab (and while choosing it).
+  for (const b of [...Object.values(tabs), ...panels.insert.querySelectorAll<HTMLButtonElement>("button"), ...panels.refs.querySelectorAll<HTMLButtonElement>("button"),
+    ...panels.review.querySelectorAll<HTMLButtonElement>("button"), ...panels.view.querySelectorAll<HTMLButtonElement>("button")]) b.onmousedown = e => e.preventDefault();
 
   const need = () => { const word = host.current(); if (!word) host.note("Klikněte nejdříve do textu, kam se má vkládat."); return word; };
   const place = () => host.inObject() || !!need();
@@ -266,9 +295,9 @@ export function initWordInsert(host: InsertHost) {
   const byId = (id: string) => document.getElementById(id) as HTMLButtonElement;
 
   byId("wi-pagebreak").onclick = () => { if (place()) insertLine(NEWPAGE, "Vložen konec stránky."); };
-  byId("wi-figure").onclick = () => { if (place()) figureDialog(host); };
+  byId("wi-figure").onclick = () => { if (place() && !host.refused?.()) figureDialog(host); };
   byId("wi-equation").onclick = () => {
-    if (!place()) return;
+    if (!place() || host.refused?.()) return;
     // Cells and captions are plain text, so there is no inline formula there.
     const word = host.inObject() ? undefined : host.current();
     equationDialog({ tex: "", kind: "numbered" }, word ? ["numbered", "display", "inline"] : ["numbered", "display"], (tex, kind) => {
@@ -278,7 +307,8 @@ export function initWordInsert(host: InsertHost) {
   };
   byId("wi-footnote").onclick = () => {
     const word = need();
-    if (!word) return;
+    // Asked before the note is written, not after.
+    if (!word || word.refuses()) return;
     footnoteDialog("", text => { word.insertAtom(wordSchema.nodes.footnote.create({ text })); });
   };
 
@@ -313,13 +343,14 @@ export function initWordInsert(host: InsertHost) {
   picker.append(label, grid, el("label", { className: "wi-check" }, header, " první řádek jako záhlaví"));
   document.body.append(picker);
   const popup = (target: HTMLElement, box: HTMLElement) => {
-    const r = target.getBoundingClientRect();
-    box.style.left = `${Math.round(r.left)}px`;
-    box.style.top = `${Math.round(r.bottom + 4)}px`;
+    // The size of the interface zooms the window: the place read has it, the place written gets it.
+    const r = target.getBoundingClientRect(), zoom = Number(document.documentElement.style.zoom) || 1;
+    box.style.left = `${Math.round(r.left / zoom)}px`;
+    box.style.top = `${Math.round(r.bottom / zoom + 4)}px`;
     box.hidden = !box.hidden;
     if (!box.hidden) (box.querySelector("button") as HTMLButtonElement | null)?.focus({ preventScroll: true });
   };
-  byId("wi-table").onclick = () => { if (place()) { size = [0, 0]; paint(); symbols.hidden = true; popup(byId("wi-table"), picker); } };
+  byId("wi-table").onclick = () => { if (place() && !host.refused?.()) { size = [0, 0]; paint(); symbols.hidden = true; popup(byId("wi-table"), picker); } };
 
   // Symbol menu: text characters go in as text, the others as inline maths.
   const symbols = el("div", { id: "wi-symbols", className: "wi-popup wi-symbols", hidden: true });
@@ -343,7 +374,8 @@ export function initWordInsert(host: InsertHost) {
   document.addEventListener("mousedown", e => {
     for (const box of [picker, symbols]) if (!box.hidden && !box.contains(e.target as Node) && !(e.target as Element).closest?.("#wi-table,#wi-symbol")) box.hidden = true;
   });
-  document.addEventListener("keydown", e => { if (e.key === "Escape") { picker.hidden = true; symbols.hidden = true; } });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && !(picker.hidden && symbols.hidden)) { picker.hidden = true; symbols.hidden = true; backToText(); } });
+  document.addEventListener("focusin", e => { lastText = (e.target as Element).closest?.<HTMLElement>("#lab-blocks [contenteditable=true]") ?? lastText; });
   document.addEventListener("lab-mode", () => { picker.hidden = true; symbols.hidden = true; select("home"); });
 
   // Clicking a footnote number or an inline formula edits it.
@@ -365,7 +397,7 @@ export function renderObject(card: HTMLElement, object: WordObject, host: Object
 
 function renderEquation(card: HTMLElement, object: EquationObject, host: ObjectHost) {
   const box = button("", { className: "lab-eq" + (object.numbered ? " numbered" : ""), title: "Rovnice · kliknutím upravíte" });
-  box.innerHTML = katex.renderToString(object.tex, { throwOnError: false, displayMode: true });
+  box.innerHTML = drawMath(object.tex, true);
   if (object.numbered) { box.dataset.num = "?"; box.dataset.number = "new"; }
   box.onclick = () => equationDialog({ tex: object.tex.trim(), kind: object.numbered ? "numbered" : "display" }, ["numbered", "display"],
     (tex, kind) => host.replace(encodeObject({ ...object, tex, numbered: kind === "numbered" })), () => host.replace(""));
@@ -400,6 +432,8 @@ export function restoreField(card: Element, field: Field) {
   for (const [i, text] of field.typed.changed) fields[i].textContent = text;
   const target = fields[field.index];
   target.focus({ preventScroll: true });
+  // A cell with a dash drawn over its two hyphens (word-foreign-ui.ts) is more pieces.
+  if (target.childNodes.length > 1) target.textContent = target.textContent;
   const selection = getSelection(), node = target.firstChild, length = node?.textContent?.length ?? 0;
   if (!selection || !field.caret) return;
   if (node) selection.setBaseAndExtent(node, Math.min(field.caret[0], length), node, Math.min(field.caret[1], length));
@@ -413,9 +447,13 @@ const trackTyped = (card: Element, written: () => string[]) => typedIn.set(card,
   return { cells: fields.length, changed: fields.map((f, i): [number, string] => [i, f.textContent ?? ""]).filter(([i, text]) => text !== source[i]) };
 });
 
-function caption(kind: "table" | "figure", text: string, commit: (text: string) => boolean) {
+const captionOf = (span: Element) => (span.textContent ?? "").replace(/\s+/g, " ").trim();
+/** "current" is the caption in the source: a pause in typing may write it before the caret leaves. */
+function caption(kind: "table" | "figure", current: () => string, commit: (text: string) => boolean) {
   const cap = el("div", { className: `lab-cap lab-cap-${kind}` });
-  const span = el("span", { className: "lab-cap-text", textContent: text });
+  const span = el("span", { className: "lab-cap-text", textContent: current() });
+  let before = current();
+  span.onfocus = () => { before = current(); };
   span.contentEditable = "plaintext-only";
   span.spellcheck = false;
   span.setAttribute("role", "textbox");
@@ -424,11 +462,11 @@ function caption(kind: "table" | "figure", text: string, commit: (text: string) 
     // The save that follows must already have this caption in the source.
     if (savesOrCompiles(e)) { span.blur(); return; }
     if (e.key === "Enter") { e.preventDefault(); span.blur(); }
-    if (e.key === "Escape") { span.textContent = text; span.blur(); }
+    if (e.key === "Escape") { span.textContent = before; span.blur(); }
   };
   span.onblur = () => {
     if (!span.isConnected) return;
-    const next = (span.textContent ?? "").replace(/\s+/g, " ").trim(); if (next && next !== text) { if (commit(next)) text = next; } else span.textContent = text; };
+    const next = captionOf(span); if (next && next !== current()) commit(next); else span.textContent = current(); };
   // The number is the template's; paintNumber (word-refs.ts) fills it in. It is never text of the page.
   const number = el("span", { className: "lab-cap-num" });
   number.dataset.num = "?"; number.dataset.number = "new";
@@ -447,10 +485,12 @@ function renderFigure(card: HTMLElement, object: FigureObject, host: ObjectHost)
   img.style.width = `${Number(object.width) * 100}%`;
   const missing = el("div", { className: "lab-fig-missing", textContent: `Obrázek obrazky/${object.file} se nepodařilo načíst.`, hidden: true });
   void assetUrl(host.root(), "obrazky/" + object.file).then(url => { if (url) img.src = url; else { img.hidden = true; missing.hidden = false; } });
-  const set = (patch: Partial<FigureObject>) => {
-    const next = { ...object, ...patch }, done = host.replace(encodeObject(next));
-    if (done) object = next;
-    return done;
+  const set = (patch: Partial<FigureObject>, quiet = false) => {
+    try {
+      const next = { ...object, ...patch }, done = host.replace(encodeObject(next), quiet);
+      if (done) object = next;
+      return done;
+    } catch (e) { host.note((e as Error).message); return false; }
   };
   trackTyped(card, () => [object.caption]);
   const widths = objectTools(
@@ -458,7 +498,9 @@ function renderFigure(card: HTMLElement, object: FigureObject, host: ObjectHost)
     ...WIDTHS.map(w => { const b = button(`${Number(w) * 100} %`); b.setAttribute("aria-pressed", String(w === object.width)); b.onclick = () => set({ width: w }); return b; }),
     button(object.placement === "htbp" ? "Umístění: kde je místo" : "Umístění: přesně tady", { onclick: () => set({ placement: object.placement === "htbp" ? "h!" : "htbp" }) }),
     button("Smazat obrázek", { className: "wi-danger", onclick: () => host.replace("") }));
-  card.append(img, missing, caption("figure", object.caption, text => set({ caption: text })), widths);
+  const cap = caption("figure", () => object.caption, text => set({ caption: text }));
+  holdsTyped(card, () => { const text = captionOf(cap.querySelector(".lab-cap-text")!); if (text && text !== object.caption) set({ caption: text }, true); });
+  card.append(img, missing, cap, widths);
 }
 
 // After Tab adds a row the table is drawn again; the caret goes to the first cell of the new row.
@@ -474,22 +516,41 @@ function renderTable(card: HTMLElement, object: TableObject, host: ObjectHost) {
   const cells: (HTMLTableCellElement | null)[][] = [];
   // The cell with the caret: the tools work at its row and column, like in Word.
   let at: { r: number; c: number } | null = null;
-  const read = (): TableObject => ({ ...object, rows: cells.map(r => r.map(c => (c?.textContent ?? "").replace(/\s+/g, " ").trim())) });
+  const typed = (): TableObject => ({ ...object, rows: cells.map(r => r.map(c => (c?.textContent ?? "").replace(/\s+/g, " ").trim())) });
+  /** The typed cells; one that cannot be written gets its old text back, and only that one. */
+  let fixed: FixedCell[] = [];
+  const read = (): TableObject => {
+    if (outdated) return typed();
+    const repaired = repairTable(typed(), object);
+    fixed = repaired.fixed;
+    for (const f of fixed) cells[f.row][f.column]!.textContent = f.text;
+    return repaired.table;
+  };
   const shape = (t: TableObject) => JSON.stringify([t.rows.length, t.rows[0].length, t.span ?? null]);
   // After a row or column was added or removed, the cells here no longer fit the source; the page is being drawn again.
   let outdated = false;
-  const commit = (next: TableObject): boolean => {
+  const commit = (next: TableObject, quiet = false): boolean => {
+    const back = fixed;
+    fixed = [];
     if (outdated) return false;
+    let done = false;
     try {
       const line = encodeObject(next);
-      if (line === encodeObject(object) || !host.replace(line)) return false;
-      outdated = shape(next) !== shape(object);
-      object = next;
-      return true;
-    } catch (e) { host.note(String(e)); reset(); return false; }
+      if (line !== encodeObject(object)) {
+        if (!host.replace(line, quiet)) return false;
+        outdated = shape(next) !== shape(object);
+        object = next;
+        done = true;
+      }
+    } catch (e) { host.note((e as Error).message); return false; }
+    if (back.length) host.note(repairNote(back), done && !quiet);
+    return done;
   };
   trackTyped(card, () => outdated ? fieldsOf(card).map(f => f.textContent ?? "") : [...object.rows.flatMap((r, i) => r.filter((_, j) => startOf(object, i, j) === j)), object.caption]);
-  const reset = () => object.rows.forEach((r, i) => r.forEach((text, j) => { const cell = cells[i]?.[j]; if (cell) cell.textContent = text; }));
+  // Escape gives back the cells as they were when the caret came into the table, also when a pause has written some since.
+  let before = object;
+  table.addEventListener("focusin", e => { if (!table.contains(e.relatedTarget as Node)) before = object; });
+  const reset = () => (shape(before) === shape(object) ? before : object).rows.forEach((r, i) => r.forEach((text, j) => { const cell = cells[i]?.[j]; if (cell) cell.textContent = text; }));
   object.rows.forEach((r, i) => {
     const tr = el("tr");
     cells.push(r.map((text, j) => {
@@ -506,12 +567,12 @@ function renderTable(card: HTMLElement, object: TableObject, host: ObjectHost) {
       cell.onkeydown = e => {
         // Ctrl+S and Ctrl+Enter: write the typed cells first, so they are part of the save or the PDF.
         if (savesOrCompiles(e)) {
-          const typed = read();
+          const now = read();
           try {
-            const line = encodeObject(typed);
+            const line = encodeObject(now);
             if (!outdated && line !== encodeObject(object)) refocus = { line, cell: cells.flat().indexOf(cell), end: true };
           } catch { refocus = null; }
-          commit(typed);
+          commit(now);
           return;
         }
         if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "b") { e.preventDefault(); e.stopPropagation(); bold.click(); return; }
@@ -520,8 +581,8 @@ function renderTable(card: HTMLElement, object: TableObject, host: ObjectHost) {
           const flat = cells.flat().filter(c => c !== null), index = flat.indexOf(cell), next = flat[index + (e.shiftKey ? -1 : 1)];
           // Tab in the last cell adds a row, like Word.
           if (!next && !e.shiftKey) {
+            if (cells.length >= MAX_ROWS) return;
             const t = read();
-            if (t.rows.length >= MAX_ROWS) return;
             const grown = insertRow(t, t.rows.length);
             try { refocus = { line: encodeObject(grown), cell: t.rows.length * t.rows[0].length }; } catch { refocus = null; }
             commit(grown);
@@ -542,7 +603,9 @@ function renderTable(card: HTMLElement, object: TableObject, host: ObjectHost) {
   table.addEventListener("focusout", e => { if (!table.isConnected || table.contains(e.relatedTarget as Node)) return; at = null; state(); commit(read()); });
   /** One table change; the caret stays in the table, in the given cell. */
   const change = (edit: (t: TableObject) => TableObject, cell?: { r: number; c: number }) => {
-    const next = edit(read());
+    // An empty header cell is no mistake when the change takes the header away, or joins the cell with another.
+    let next = edit(typed());
+    try { encodeObject(next); } catch { next = edit(read()); }
     if (cell) {
       const r = Math.min(cell.r, next.rows.length - 1), c = Math.min(cell.c, next.rows[0].length - 1);
       try { refocus = { line: encodeObject(next), cell: r * next.rows[0].length + c, end: true }; } catch { refocus = null; }
@@ -583,7 +646,9 @@ function renderTable(card: HTMLElement, object: TableObject, host: ObjectHost) {
     button(object.header ? "Bez záhlaví" : "Záhlaví", { onclick: () => change(toggleHeader, at ?? undefined) }),
     button("Smazat tabulku", { className: "wi-danger", onclick: () => host.replace("") }));
   state();
-  card.append(table, caption("table", object.caption, text => commit({ ...read(), caption: text })), tools);
+  const cap = caption("table", () => object.caption, text => commit({ ...read(), caption: text }));
+  holdsTyped(card, () => { if (!outdated) commit(repairTable({ ...typed(), caption: captionOf(cap.querySelector(".lab-cap-text")!) }, object).table, true); });
+  card.append(table, cap, tools);
   if (refocus && refocus.line === encodeObject(object)) {
     const width = object.rows[0].length, row = Math.floor(refocus.cell / width), target = cells[row]?.[startOf(object, row, refocus.cell % width)], end = refocus.end;
     refocus = null;

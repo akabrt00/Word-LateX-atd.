@@ -3,7 +3,7 @@
 // takes it back.
 import { Fragment, type Mark, type Node } from "prosemirror-model";
 import { NodeSelection, type EditorState, type Transaction } from "prosemirror-state";
-import { decodeInline, isReviewMark, wordSchema } from "./word-syntax.ts";
+import { BLANK_LINE, decodeInline, isDisplayed, isReviewMark, wordSchema } from "./word-syntax.ts";
 import { commentSource, highlightOptions, reviewAtom, type ReviewAtom } from "./word-review.ts";
 
 export type ReviewFound =
@@ -110,7 +110,7 @@ export function commentTr(state: EditorState, id: string, note: string): Transac
   }
   state.doc.nodesBetween(from, to, node => {
     if (node.isText || node.isTextblock) return;
-    if (node.type === wordSchema.nodes.raw ? reviewAtom(node.attrs.source) : node.isInline)
+    if (node.type === wordSchema.nodes.raw ? reviewAtom(node.attrs.source) || node.attrs.source === BLANK_LINE || isDisplayed(node.attrs.source) : node.isInline)
       throw Error("Komentář jde přidat jen k textu bez citací, odkazů, vzorců a jiných komentářů.");
   });
   if (state.doc.rangeHasMark(from, to, wordSchema.marks.added) || state.doc.rangeHasMark(from, to, wordSchema.marks.highlight))

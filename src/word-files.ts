@@ -2,6 +2,7 @@
 // the others are shown from the disk. Nothing is ever merged: the page is a list of parts, each with its own file.
 import { includeName, includeOf, isPaperTarget, mask, readPaper, type Include, type Paper, type PaperBlock, type PaperRun, type readRules } from "./word-paper.ts";
 import { scanTargets, type Target } from "./word-targets.ts";
+import { isThesis } from "./word-headings.ts";
 
 export type WorkFile = { rel: string; text: string; problem: string | null };
 /** One part of the page. `child`: the line reads this file, whose parts follow. `why`: the file it reads stays closed. */
@@ -24,8 +25,9 @@ function timesRead(texts: Iterable<string>, verbatim: Set<string>): Map<string, 
 }
 
 const readings = new Map<string, { text: string; key: string; main: boolean; paper: Paper }>();
+/** Everything besides the text that decides how a file is read; the heading mode follows the class of the paper. */
 export const rulesKey = (rules: Rules) =>
-  JSON.stringify([[...rules.redefined].sort(), [...rules.denied].sort(), [...rules.arity].sort(), [...rules.environments].sort(), [...rules.verbatim].sort(), rules.locked]);
+  JSON.stringify([isThesis(), [...rules.redefined].sort(), [...rules.denied].sort(), [...rules.arity].sort(), [...rules.environments].sort(), [...rules.verbatim].sort(), rules.locked, !!rules.slides]);
 /** Puts the paper together. `open`: the file in the editor; its text there is newer than the one on the disk. */
 export function assemble(main: { rel: string; text: string }, files: WorkFile[], open: { rel: string; text: string }, rules: Rules, setup: string[] = []): Work {
   const texts = new Map<string, string>(), problems = new Map<string, string>();

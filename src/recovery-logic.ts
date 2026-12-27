@@ -1,4 +1,5 @@
 // RECOVERY-001: decisions about a kept draft, free of the app so they can be tested alone.
+import { sameText } from "./line-endings.ts";
 
 export interface Draft { root: string; rel: string; revision: string; savedAt: number; content: string; }
 
@@ -7,7 +8,7 @@ export interface Draft { root: string; rel: string; revision: string; savedAt: n
  *  `offer` offer it back · `changed` offer it, but the file changed on disk since. */
 export function draftOffer(draft: Draft | null, disk: string, revision: string): "none" | "same" | "offer" | "changed" {
   if (!draft) return "none";
-  if (draft.content === disk) return "same";
+  if (sameText(draft.content, disk)) return "same";
   return draft.revision === revision ? "offer" : "changed";
 }
 

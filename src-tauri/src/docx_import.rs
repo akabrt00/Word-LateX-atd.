@@ -236,15 +236,42 @@ fn comment(what: &str, text: &str) -> String {
 }
 
 // ---------- the parts of the document ----------
+/// What a style says itself; the rest comes from the style it is based on.
+#[derive(Default, Clone)]
+struct Style {
+    /// In lower case.
+    name: String,
+    /// Heading level from the outline level.
+    outline: Option<u8>,
+    based_on: Option<String>,
+    /// numId and level of a list style (Seznam s odrážkami).
+    num: Option<(String, Option<u8>)>,
+    format: Look,
+}
+
 #[derive(Default)]
 struct Parts {
-    /// styleId → (name in lower case, heading level from the style's outline level)
-    styles: HashMap<String, (String, Option<u8>)>,
+    styles: HashMap<String, Style>,
     /// numId → level → is it a bullet list
     numbering: HashMap<String, HashMap<u8, bool>>,
     rels: HashMap<String, String>,
-    external: Vec<String>,
+    /// Relationship id → address of a link or picture outside the document.
+    external: HashMap<String, String>,
     footnotes: HashMap<String, El>,
+}
+
+impl Parts {
+    /// The style and those it is based on, nearest first. A loop or a too long chain ends it.
+    fn chain(&self, id: &str) -> Vec<(&str, &Style)> {
+        let mut out: Vec<(&str, &Style)> = Vec::new();
+        let mut next = Some(id);
+        while let Some(id) = next.filter(|id| out.len() < 16 && !out.iter().any(|(seen, _)| seen == id)) {
+            let Some((key, style)) = self.styles.get_key_value(id) else { break };
+            out.push((key.as_str(), style));
+            next = style.based_on.as_deref();
+        }
+        out
+    }
 }
 fn read_parts(styles: Option<&El>, numbering: Option<&El>, rels: Option<&El>, footnotes: Option<&El>) -> Parts {
     let mut p = Parts::default();
@@ -252,8 +279,11 @@ fn read_parts(styles: Option<&El>, numbering: Option<&El>, rels: Option<&El>, fo
         for st in s.els().filter(|e| e.is("style")) {
             let Some(id) = st.attr("styleId") else { continue };
             let name = st.child("name").and_then(|n| n.attr("val")).unwrap_or("").to_lowercase();
-            let outline = st.child("pPr").and_then(|p| p.child("outlineLvl")).and_then(|o| o.attr("val")).and_then(|v| v.parse::<u8>().ok()).map(|v| v + 1);
-            p.styles.insert(id.to_string(), (name, outline));
+            let ppr = st.child("pPr");
+            let outline = ppr.and_then(|p| p.child("outlineLvl")).and_then(|o| o.attr("val")).and_then(|v| v.parse::<u8>().ok()).map(|v| v + 1);
+            let num = ppr.and_then(|p| p.child("numPr")).and_then(|n| Some((n.child("numId")?.attr("val")?.to_string(), n.child("ilvl").and_then(|l| l.attr("val")?.parse().ok()))));
+            let based_on = st.child("basedOn").and_then(|b| b.attr("val")).map(String::from);
+            p.styles.insert(id.to_string(), Style { name, outline, based_on, num, format: look(st.child("rPr")) });
         }
     }
     if let Some(n) = numbering {
@@ -275,7 +305,7 @@ fn read_parts(styles: Option<&El>, numbering: Option<&El>, rels: Option<&El>, fo
     if let Some(r) = rels {
         for rel in r.els().filter(|e| e.is("Relationship")) {
             let (Some(id), Some(target)) = (rel.attr("Id"), rel.attr("Target")) else { continue };
-            if rel.attr("TargetMode") == Some("External") { p.external.push(id.to_string()); } else { p.rels.insert(id.to_string(), target.to_string()); }
+            if rel.attr("TargetMode") == Some("External") { p.external.insert(id.to_string(), target.to_string()); } else { p.rels.insert(id.to_string(), target.to_string()); }
         }
     }
     if let Some(f) = footnotes {
@@ -293,7 +323,8 @@ enum Block {
     Heading(u8, String),
     Item { bullet: bool, level: u8, text: String },
     Caption(String),
-    Table(Vec<Vec<String>>),
+    /// Rows, and the % DOCX notes of the cells (they go after the table, so a caption below stays next to it).
+    Table(Vec<Vec<String>>, Vec<String>),
     Figure(Vec<String>),
     Comment(String),
     PageBreak,
@@ -301,14 +332,28 @@ enum Block {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Format { bold: bool, italic: bool, underline: bool, smallcaps: bool, sup: bool, sub: bool }
-fn on(e: Option<&El>) -> bool {
-    e.is_some_and(|e| !matches!(e.attr("val"), Some("0") | Some("false") | Some("none")))
+/// What one set of run properties says; None = it says nothing, so the style below decides.
+#[derive(Clone, Copy, Default)]
+struct Look { bold: Option<bool>, italic: Option<bool>, underline: Option<bool>, smallcaps: Option<bool>, align: Option<&'static str> }
+fn on(e: Option<&El>) -> Option<bool> {
+    e.map(|e| !matches!(e.attr("val"), Some("0") | Some("false") | Some("none")))
 }
-fn format_of(run: &El) -> Format {
-    let Some(pr) = run.child("rPr") else { return Format::default() };
-    let align = pr.child("vertAlign").and_then(|v| v.attr("val"));
-    Format { bold: on(pr.child("b")), italic: on(pr.child("i")), underline: on(pr.child("u")), smallcaps: on(pr.child("smallCaps")),
-        sup: align == Some("superscript"), sub: align == Some("subscript") }
+fn look(pr: Option<&El>) -> Look {
+    let Some(pr) = pr else { return Look::default() };
+    let align = pr.child("vertAlign").and_then(|v| v.attr("val")).map(|a| match a { "superscript" => "sup", "subscript" => "sub", _ => "" });
+    Look { bold: on(pr.child("b")), italic: on(pr.child("i")), underline: on(pr.child("u")), smallcaps: on(pr.child("smallCaps")), align }
+}
+impl Look {
+    /// `self` where it says something, `below` elsewhere.
+    fn over(self, below: Look) -> Look {
+        Look { bold: self.bold.or(below.bold), italic: self.italic.or(below.italic), underline: self.underline.or(below.underline),
+            smallcaps: self.smallcaps.or(below.smallcaps), align: self.align.or(below.align) }
+    }
+    fn format(self) -> Format {
+        let yes = |v: Option<bool>| v.unwrap_or(false);
+        Format { bold: yes(self.bold), italic: yes(self.italic), underline: yes(self.underline), smallcaps: yes(self.smallcaps),
+            sup: self.align == Some("sup"), sub: self.align == Some("sub") }
+    }
 }
 fn wrap(format: Format, text: &str) -> String {
     if text.trim().is_empty() { return text.to_string(); }
@@ -351,11 +396,35 @@ impl<'a> Converter<'a> {
     fn warn(&mut self, what: &str) {
         if !self.warnings.iter().any(|w| w == what) { self.warnings.push(what.to_string()); }
     }
+    /// A style the document names but does not define.
+    fn missing_style(&mut self, id: &str) -> bool {
+        let missing = !self.parts.styles.contains_key(id);
+        if missing { self.warn("Některé styly, které dokument používá, v něm chybí; text je převzatý bez nich."); }
+        missing
+    }
+    /// The run's own properties over those of its character style (Silné, Zvýraznění…).
+    fn format_of(&mut self, run: &El) -> Format {
+        let pr = run.child("rPr");
+        let mut found = look(pr);
+        if let Some(id) = pr.and_then(|p| p.child("rStyle")).and_then(|s| s.attr("val")) {
+            if !self.missing_style(id) {
+                for (_, style) in self.parts.chain(id) { found = found.over(style.format); }
+            }
+        }
+        found.format()
+    }
     fn runs(&mut self, parent: &El, into: &mut Inline) {
         for e in parent.els() {
             match local(&e.name) {
                 "r" => self.run(e, into),
-                "hyperlink" | "smartTag" | "ins" | "customXml" | "dir" | "bdo" => self.runs(e, into),
+                "hyperlink" => {
+                    self.runs(e, into);
+                    if let Some(address) = e.attr("id").and_then(|id| self.parts.external.get(id)).cloned() {
+                        into.notes.push(comment("odkaz", &address));
+                        self.warn("Odkazy na webové stránky jsou převzaté jako text; adresa je v komentáři % DOCX.");
+                    }
+                }
+                "smartTag" | "ins" | "customXml" | "dir" | "bdo" => self.runs(e, into),
                 "sdt" => if let Some(c) = e.child("sdtContent") { self.runs(c, into) },
                 "fldSimple" => {
                     if e.attr("instr").is_some_and(|i| i.contains("CITATION") || i.contains("REF") || i.contains("ADDIN")) {
@@ -375,7 +444,7 @@ impl<'a> Converter<'a> {
         }
     }
     fn run(&mut self, run: &El, into: &mut Inline) {
-        let format = format_of(run);
+        let format = self.format_of(run);
         for e in run.els() {
             match local(&e.name) {
                 "fldChar" => match e.attr("fldCharType") {
@@ -408,6 +477,8 @@ impl<'a> Converter<'a> {
                         self.runs(p, &mut one);
                         let t = one.latex();
                         if !t.is_empty() { if !text.pieces.is_empty() { text.push(Format::default(), " ".into()); } text.push(Format::default(), t); }
+                        // A link address or an equation of the footnote goes after the paragraph, like those of the text.
+                        into.notes.append(&mut one.notes);
                     }
                     self.in_footnote = false;
                     into.raw_flush(format);
@@ -433,7 +504,7 @@ impl<'a> Converter<'a> {
         }
         if let Some(blip) = e.find("blip").or_else(|| e.find("imagedata")) {
             let id = blip.attr("embed").or_else(|| blip.attr("id")).unwrap_or("");
-            if self.parts.external.iter().any(|x| x == id) {
+            if self.parts.external.contains_key(id) {
                 into.notes.push(comment("obrázek z internetu se nestahuje", id));
                 self.warn("Obrázky odkazované z internetu se nestahují.");
                 return;
@@ -457,40 +528,55 @@ impl<'a> Converter<'a> {
             if level < 9 { return Some(level + 1); }
         }
         let style = pr.child("pStyle")?.attr("val")?;
-        let (name, outline) = self.parts.styles.get(style).cloned().unwrap_or_default();
-        if let Some(rest) = name.strip_prefix("heading ") { return rest.parse().ok(); }
-        if let Some(level) = outline.filter(|l| *l <= 9) { return Some(level); }
-        let id = style.to_lowercase();
-        for prefix in ["heading", "nadpis"] {
-            if let Some(n) = id.strip_prefix(prefix).and_then(|r| r.parse::<u8>().ok()) { return Some(n); }
-        }
-        None
+        // Some(None): the style says it is body text, so what it is based on no longer counts.
+        let heading = |id: &str, name: &str, outline: Option<u8>| -> Option<Option<u8>> {
+            if let Some(rest) = name.strip_prefix("heading ") { return Some(rest.parse().ok()); }
+            if let Some(level) = outline { return Some((level <= 9).then_some(level)); }
+            let id = id.to_lowercase();
+            ["heading", "nadpis"].iter().find_map(|prefix| id.strip_prefix(prefix).and_then(|r| r.parse::<u8>().ok())).map(Some)
+        };
+        // A style of its own based on Nadpis 1 is a heading of that level too; Nadpis obsahu (outline level 9) is not.
+        let chain = self.parts.chain(style);
+        if chain.is_empty() { return heading(style, "", None).flatten(); }
+        chain.iter().find_map(|(id, s)| heading(id, &s.name, s.outline)).flatten()
     }
-    fn style_name(&self, p: &El) -> String {
+    /// The names of the paragraph's style and of those it is based on.
+    fn style_names(&mut self, p: &El) -> Vec<String> {
         let id = p.child("pPr").and_then(|pr| pr.child("pStyle")).and_then(|s| s.attr("val")).unwrap_or("");
-        self.parts.styles.get(id).map(|s| s.0.clone()).unwrap_or_else(|| id.to_lowercase())
+        if id.is_empty() || self.missing_style(id) { return vec![id.to_lowercase()]; }
+        self.parts.chain(id).iter().map(|(_, s)| s.name.clone()).collect()
+    }
+    /// numId and level: the paragraph's own (numId 0 switches a list style off), else those of its style.
+    fn list_of(&self, p: &El) -> Option<(String, u8)> {
+        let pr = p.child("pPr")?;
+        let own = pr.child("numPr");
+        let own_id = own.and_then(|n| n.child("numId")).and_then(|n| n.attr("val")).map(String::from);
+        let own_level = own.and_then(|n| n.child("ilvl")).and_then(|n| n.attr("val")).and_then(|v| v.parse::<u8>().ok());
+        let styled = pr.child("pStyle").and_then(|s| s.attr("val")).and_then(|id| self.parts.chain(id).into_iter().find_map(|(_, s)| s.num.clone()));
+        let id = own_id.or_else(|| styled.as_ref().map(|s| s.0.clone()))?;
+        let level = own_level.or_else(|| styled.and_then(|s| s.1)).unwrap_or(0);
+        Some((id, level.min(3)))
     }
     fn paragraph(&mut self, p: &El, out: &mut Vec<Block>) {
         let mut inline = Inline::default();
         self.runs(p, &mut inline);
         let text = inline.latex();
-        let style = self.style_name(p);
-        let num = p.child("pPr").and_then(|pr| pr.child("numPr"));
+        let names = self.style_names(p);
+        let is = |test: &dyn Fn(&str) -> bool| names.iter().any(|n| test(n));
+        let num = self.list_of(p);
         if !text.is_empty() {
             if let Some(level) = self.heading_level(p) {
                 let clean = text.replace("\\newline", " ");
                 let clean = if clean.contains("\\footnote") { self.warn("Poznámky pod čarou v nadpisech jsou vynechané."); strip_footnotes(&clean) } else { clean };
                 out.push(Block::Heading(level, clean));
                 self.counts.headings += 1;
-            } else if style == "title" || style == "subtitle" || style == "název" || style == "podtitul" {
+            } else if is(&|s| ["title", "subtitle", "název", "podtitul"].contains(&s)) {
                 out.push(Block::Comment(comment("název dokumentu (titulní strana se vyplňuje v Údajích práce)", &p.all_text())));
-            } else if style == "caption" || style == "titulek" || style.starts_with("caption") {
+            } else if is(&|s| s == "titulek" || s.starts_with("caption")) {
                 out.push(Block::Caption(strip_label(&text)));
-            } else if let Some(num) = num {
-                let id = num.child("numId").and_then(|n| n.attr("val")).unwrap_or("0");
-                let level = num.child("ilvl").and_then(|n| n.attr("val")).and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(3);
+            } else if let Some((id, level)) = num {
                 if id == "0" { out.push(Block::Para(text)); self.counts.paragraphs += 1; } else {
-                    let bullet = self.parts.numbering.get(id).and_then(|l| l.get(&level)).copied().unwrap_or(true);
+                    let bullet = self.parts.numbering.get(&id).and_then(|l| l.get(&level)).copied().unwrap_or(true);
                     out.push(Block::Item { bullet, level, text });
                 }
             } else {
@@ -508,6 +594,7 @@ impl<'a> Converter<'a> {
     fn table(&mut self, t: &El, out: &mut Vec<Block>) {
         let mut rows = Vec::new();
         let mut merged = false;
+        let mut notes = Vec::new();
         for tr in t.els().filter(|e| e.is("tr")) {
             let mut row = Vec::new();
             for tc in tr.els().filter(|e| e.is("tc")) {
@@ -521,6 +608,7 @@ impl<'a> Converter<'a> {
                     if !inline.images.is_empty() { self.warn("Obrázky v tabulkách nejsou převedené."); }
                     let text = inline.latex();
                     if !text.is_empty() { cell.push(text); }
+                    notes.append(&mut inline.notes);
                 }
                 row.push(cell.join(" \\newline "));
             }
@@ -532,11 +620,13 @@ impl<'a> Converter<'a> {
             self.warn("Tabulky se sloučenými nebo vnořenými buňkami jsou jen jako komentář % DOCX.");
             out.push(Block::Comment("% DOCX: tabulka se sloučenými buňkami (převeďte ručně), řádky:".into()));
             for r in rows { out.push(Block::Comment(comment("řádek", &r.join(" | ")))); }
-            self.counts.comments += 1;
+            self.counts.comments += 1 + notes.len();
+            out.extend(notes.into_iter().map(Block::Comment));
             return;
         }
         self.counts.tables += 1;
-        out.push(Block::Table(rows));
+        self.counts.comments += notes.len();
+        out.push(Block::Table(rows, notes));
     }
     fn body(&mut self, body: &El, out: &mut Vec<Block>) {
         for e in body.els() {
@@ -634,10 +724,10 @@ fn assemble(blocks: &[Block], pictures: &HashMap<String, String>, source_name: &
             }
             Block::Caption(c) => {
                 // Taken by the table or figure after it, else an ordinary paragraph.
-                if matches!(blocks.get(i + 1), Some(Block::Table(_)) | Some(Block::Figure(_))) { continue; }
+                if matches!(blocks.get(i + 1), Some(Block::Table(..)) | Some(Block::Figure(_))) { continue; }
                 out.push(c.clone()); out.push(String::new());
             }
-            Block::Table(rows) => {
+            Block::Table(rows, notes) => {
                 let before = if i > 0 && !used[i - 1] { if let Block::Caption(c) = &blocks[i - 1] { used[i - 1] = true; Some(c.clone()) } else { None } } else { None };
                 let cap = before.or_else(|| caption(&mut used));
                 let width = rows[0].len();
@@ -649,20 +739,25 @@ fn assemble(blocks: &[Block], pictures: &HashMap<String, String>, source_name: &
                 for r in rows { out.push(format!("    {} \\\\ \\hline", r.join(" & "))); }
                 out.push("  \\end{tabular}".into());
                 out.push("\\end{table}".into());
+                out.extend(notes.iter().cloned());
                 out.push(String::new());
             }
             Block::Figure(images) => {
+                // A caption above the figure belongs to it; a document that puts captions above never gives it the next one.
                 let before = if i > 0 && !used[i - 1] { if let Block::Caption(c) = &blocks[i - 1] { used[i - 1] = true; Some(c.clone()) } else { None } } else { None };
-                let cap = caption(&mut used).or(before);
+                let cap = before.or_else(|| caption(&mut used));
+                let mut captioned = false;
                 for (n, img) in images.iter().enumerate() {
                     let Some(path) = pictures.get(img) else { out.push(comment("obrázek, který nejde převést", img)); continue };
                     out.push("\\begin{figure}[htbp]".into());
                     out.push("  \\centering".into());
                     out.push(format!("  \\includegraphics[width=0.8\\linewidth]{{{path}}}"));
-                    if n + 1 == images.len() { if let Some(c) = &cap { out.push(format!("  \\caption{{{c}}}")); } }
+                    if n + 1 == images.len() { if let Some(c) = &cap { out.push(format!("  \\caption{{{c}}}")); captioned = true; } }
                     out.push("\\end{figure}".into());
                     out.push(String::new());
                 }
+                // The picture that would carry it was not converted: the caption stays as a comment.
+                if let Some(c) = cap.filter(|_| !captioned) { out.push(comment("titulek obrázku", &c)); }
             }
             Block::Comment(c) => out.push(c.clone()),
             Block::PageBreak => { out.push("\\clearpage".into()); out.push(String::new()); }
@@ -825,7 +920,8 @@ mod tests {
             let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId5" Type="image" Target="media/image1.png"/><Relationship Id="rId6" Type="image" Target="../../tajne.png"/><Relationship Id="rId7" Type="image" Target="https://example.invalid/a.png" TargetMode="External"/></Relationships>"#;
             let notes = format!(r#"<w:footnotes {W}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="1"><w:p><w:r><w:t>Zdroj: měření 50 %.</w:t></w:r></w:p></w:footnote></w:footnotes>"#);
             for (name, data) in [("word/document.xml", doc.as_bytes()), ("word/styles.xml", styles.as_bytes()), ("word/numbering.xml", numbering.as_bytes()),
-                ("word/_rels/document.xml.rels", rels.as_bytes()), ("word/footnotes.xml", notes.as_bytes()), ("word/media/image1.png", PNG)].into_iter().chain(extra.iter().copied()) {
+                ("word/_rels/document.xml.rels", rels.as_bytes()), ("word/footnotes.xml", notes.as_bytes()), ("word/media/image1.png", PNG)].into_iter()
+                .filter(|(name, _)| !extra.iter().any(|(e, _)| e == name)).chain(extra.iter().copied()) {
                 z.start_file(name, opt).unwrap();
                 z.write_all(data).unwrap();
             }
@@ -897,6 +993,89 @@ mod tests {
         assert_eq!(c.images.len(), 1);
         assert_eq!(c.images[0].0, "obrazky/z-wordu-1.png");
         assert_eq!((c.counts.tables, c.counts.images), (1, 1));
+    }
+
+    /// Audit tracking-docx-08.
+    #[test]
+    fn captions_above_or_below_stay_with_their_figures() {
+        let caption = |t: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="Titulek"/></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>"#);
+        let image = |id: &str| format!(r#"<w:p><w:r><w:drawing><a:blip r:embed="{id}"/></w:drawing></w:r></w:p>"#);
+        let figure = |path: &str, cap: &str| format!("  \\includegraphics[width=0.8\\linewidth]{{{path}}}\n  \\caption{{{cap}}}\n\\end{{figure}}");
+        let c = run(&[caption("Obrázek 1: Prvni"), image("rId5"), caption("Obrázek 2: Druhy"), image("rId5")].concat());
+        assert!(c.latex.contains(&figure("obrazky/z-wordu-1.png", "Prvni")) && c.latex.matches("\\caption{Druhy}").count() == 1, "{}", c.latex);
+        assert_eq!(c.latex.matches("\\caption").count(), 2, "{}", c.latex);
+        let below = run(&[image("rId5"), caption("Obrázek 1: Prvni"), P("Text."), image("rId5"), caption("Obrázek 2: Druhy")].concat());
+        assert!(below.latex.contains("{Prvni}") && below.latex.contains("{Druhy}") && !below.latex.contains("\nPrvni"), "{}", below.latex);
+        // A picture that is not converted (EMF) keeps its caption as a comment.
+        let mut n = 0;
+        let emf = convert(docx(&[P("Text"), image("rId8"), caption("Obrázek 1: Schéma zapojení"), P("Dál")].concat(), &[("word/media/c.emf", b"\x01\0\0\0EMF"), ("word/_rels/document.xml.rels", br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId8" Type="image" Target="media/c.emf"/></Relationships>"#)]),
+            "a.docx", |kind| { n += 1; Ok(format!("obrazky/{n}.{kind}")) });
+        let emf = emf.unwrap();
+        assert!(emf.latex.contains("% DOCX: titulek obrázku: Schéma zapojení"), "{}", emf.latex);
+    }
+
+    /// Audit tracking-docx-09.
+    #[test]
+    fn links_derived_styles_list_styles_and_character_styles() {
+        let styles = concat!(r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Nadpis1"><w:name w:val="heading 1"/></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="NadpisTUL"><w:name w:val="Nadpis TUL"/><w:basedOn w:val="Nadpis1"/></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Seznamsodrkami"><w:name w:val="List Bullet"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>"#,
+            r#"<w:style w:type="character" w:styleId="Siln"><w:name w:val="Strong"/><w:rPr><w:b/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="A"><w:name w:val="a"/><w:basedOn w:val="B"/></w:style><w:style w:type="paragraph" w:styleId="B"><w:name w:val="b"/><w:basedOn w:val="A"/></w:style>"#,
+            "</w:styles>").replace("{W}", W);
+        let item = |t: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="Seznamsodrkami"/></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>"#);
+        let body = [r#"<w:p><w:pPr><w:pStyle w:val="NadpisTUL"/></w:pPr><w:r><w:t>Uvod</w:t></w:r></w:p>"#.to_string(),
+            r#"<w:p><w:r><w:t xml:space="preserve">Data jsou </w:t></w:r><w:hyperlink r:id="rId9"><w:r><w:t>zde</w:t></w:r></w:hyperlink><w:r><w:t>.</w:t></w:r></w:p>"#.into(),
+            item("prvni"), item("druhy"),
+            r#"<w:p><w:pPr><w:pStyle w:val="Seznamsodrkami"/><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>bez odrazky</w:t></w:r></w:p>"#.into(),
+            r#"<w:p><w:r><w:rPr><w:rStyle w:val="Siln"/></w:rPr><w:t>dulezite</w:t></w:r><w:r><w:rPr><w:rStyle w:val="Siln"/><w:b w:val="0"/></w:rPr><w:t xml:space="preserve"> obycejne</w:t></w:r></w:p>"#.into(),
+            r#"<w:p><w:pPr><w:pStyle w:val="A"/></w:pPr><w:r><w:t>kruh</w:t></w:r></w:p>"#.into()].concat();
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="hyperlink" Target="https://www.czso.cz/data" TargetMode="External"/></Relationships>"#;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx(&body, &[]))).unwrap();
+        let mut out = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut out);
+            for i in 0..zip.len() {
+                let mut f = zip.by_index(i).unwrap();
+                let name = f.name().unwrap().to_string();
+                let mut data = Vec::new();
+                f.read_to_end(&mut data).unwrap();
+                let data = match name.as_str() { "word/styles.xml" => styles.clone().into_bytes(), "word/_rels/document.xml.rels" => rels.as_bytes().to_vec(), _ => data };
+                z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(&data).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let c = convert(out.into_inner(), "a.docx", |_| Ok(String::new())).unwrap();
+        assert!(c.latex.contains("\\chapter{Uvod}"), "{}", c.latex);
+        assert!(c.latex.contains("Data jsou zde.\n\n% DOCX: odkaz: https://www.czso.cz/data"), "{}", c.latex);
+        assert!(c.latex.contains("\\begin{itemize}\n  \\item prvni\n  \\item druhy\n\\end{itemize}\n\nbez odrazky\n"), "{}", c.latex);
+        assert!(c.latex.contains("\\textbf{dulezite} obycejne"), "{}", c.latex);
+        assert!(c.latex.contains("\nkruh\n"), "a loop of styles ends: {}", c.latex);
+        assert_eq!((c.counts.headings, c.counts.lists), (1, 1));
+        assert!(c.warnings.iter().any(|w| w.contains("Odkazy")), "{:?}", c.warnings);
+    }
+
+    /// Review of tracking-docx-09: the address of a link in a footnote or a table is kept too, and Nadpis obsahu
+    /// (based on Nadpis 1, but with outline level 9 = body text) is no chapter.
+    #[test]
+    fn links_in_footnotes_and_tables_and_the_heading_of_the_contents() {
+        let styles = format!(concat!(r#"<w:styles {}><w:style w:type="paragraph" w:styleId="Nadpis1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Nadpisobsahu"><w:name w:val="TOC Heading"/><w:basedOn w:val="Nadpis1"/><w:pPr><w:outlineLvl w:val="9"/></w:pPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Titulek"><w:name w:val="caption"/></w:style></w:styles>"#), W);
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="hyperlink" Target="https://example.org/pozn" TargetMode="External"/><Relationship Id="rId10" Type="hyperlink" Target="https://example.org/tab" TargetMode="External"/></Relationships>"#;
+        let notes = format!(r#"<w:footnotes {W}><w:footnote w:id="1"><w:p><w:r><w:t xml:space="preserve">Dostupné </w:t></w:r><w:hyperlink r:id="rId9"><w:r><w:t>online</w:t></w:r></w:hyperlink></w:p></w:footnote></w:footnotes>"#);
+        let cell = |inner: &str| format!("<w:tc><w:p>{inner}</w:p></w:tc>");
+        let body = [r#"<w:p><w:pPr><w:pStyle w:val="Nadpisobsahu"/></w:pPr><w:r><w:t>Obsah</w:t></w:r></w:p>"#.to_string(),
+            r#"<w:p><w:r><w:t>Text</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#.into(),
+            format!("<w:tbl><w:tr>{}{}</w:tr></w:tbl>", cell("<w:r><w:t>Zdroj</w:t></w:r>"), cell(r#"<w:hyperlink r:id="rId10"><w:r><w:t>web</w:t></w:r></w:hyperlink>"#)),
+            r#"<w:p><w:pPr><w:pStyle w:val="Titulek"/></w:pPr><w:r><w:t>Tabulka 1: Zdroje</w:t></w:r></w:p>"#.into()].concat();
+        let c = convert(docx(&body, &[("word/styles.xml", styles.as_bytes()), ("word/_rels/document.xml.rels", rels.as_bytes()), ("word/footnotes.xml", notes.as_bytes())]),
+            "a.docx", |_| Ok(String::new())).unwrap();
+        assert!(!c.latex.contains("\\chapter{Obsah}") && c.latex.contains("\nObsah\n"), "{}", c.latex);
+        assert!(c.latex.contains("\\footnote{Dostupné online}") && c.latex.contains("% DOCX: odkaz: https://example.org/pozn"), "{}", c.latex);
+        assert!(c.latex.contains("  \\caption{Zdroje}\n  \\begin{tabular}"), "the caption below stays with its table: {}", c.latex);
+        assert!(c.latex.contains("\\end{table}\n% DOCX: odkaz: https://example.org/tab"), "{}", c.latex);
     }
 
     #[test]

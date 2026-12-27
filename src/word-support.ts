@@ -19,8 +19,8 @@ export function wordRefusal(error: string): Refusal | null {
     return {
       kind: "template",
       title: NAMES[code[2]] ? `${name} se zatím píše jen v LaTeX režimu` : "Tato šablona se zatím píše jen v LaTeX režimu",
-      text: "Word režim zatím umí Závěrečnou práci, Semestrální práci a Prázdný dokument. Pište v LaTeX režimu, náhled PDF a všechny úpravy fungují dál a nic se neztratí. Word režim pro další šablony se připravuje.",
-      short: "Jen LaTeX: prezentace a poster se píší v LaTeX režimu.",
+      text: "Word režim zatím umí Závěrečnou práci, Semestrální práci, Prezentaci a Prázdný dokument. Pište v LaTeX režimu, náhled PDF a všechny úpravy fungují dál a nic se neztratí. Word režim pro další šablony se připravuje.",
+      short: "Jen LaTeX: tato šablona se zatím píše v LaTeX režimu.",
     };
   }
   if (code[1].toLowerCase() === "outside") return {
@@ -39,4 +39,5 @@ export function wordRefusal(error: string): Refusal | null {
 
 /** Whether a template of the wizard can be written in Word mode (the start screen and the wizard say it). */
 // WORD-TEMPL-001a: also the semester work and the blank document (an `article` with its text in one file).
-export const wordTemplate = (template: string) => ["tul-thesis", "tul-semester", "blank"].includes(template);
+// WORD-SLIDES-001: and the presentation, whose slides are edited one by one (titles and text; the look comes from the PDF).
+export const wordTemplate = (template: string) => ["tul-thesis", "tul-semester", "tul-presentation", "blank"].includes(template);

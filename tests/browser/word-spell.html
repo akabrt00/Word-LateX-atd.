@@ -1,0 +1,262 @@
+<!doctype html><meta charset="utf-8">
+<link rel="stylesheet" href="/src/style.css"><link rel="stylesheet" href="/src/tul-writer.css"><link rel="stylesheet" href="/src/hybrid-lab.css">
+<script type="module">
+// WORD-SPELL-001: spell check in Word mode against a mocked checker, in a real Chromium DOM (no desktop window).
+const source = new DOMParser().parseFromString(await fetch("/index.html").then(r => r.text()), "text/html");
+source.querySelectorAll("script").forEach(script => script.remove());
+document.body.replaceChildren(...source.body.children);
+document.getElementById("welcome")?.classList.add("hidden");
+const result = document.createElement("pre"); result.id = "workspace-test-result"; result.textContent = "pending"; result.hidden = true; document.body.append(result);
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+try {
+  let checks = 0;
+  const check = (condition, message) => { if (!condition) throw Error(message); checks++; };
+  const until = async (test, message, ms = 4000) => { const end = Date.now() + ms; while (!test()) { if (Date.now() > end) throw Error(message); await sleep(20); } checks++; };
+  // Nothing may reach the real backend: the test gives its own checker.
+  const ipc = [];
+  window.__TAURI_INTERNALS__ = { invoke: async command => { ipc.push(command); throw Error(`Unexpected IPC: ${command}`); } };
+  const { EditorState } = await import("prosemirror-state");
+  const { EditorView } = await import("prosemirror-view");
+  const { wordSchema: S, encodeInline } = await import("/src/word-syntax.ts");
+  const { initWordChrome } = await import("/src/word-chrome.ts");
+  const { initWordSpell } = await import("/src/word-spell-ui.ts");
+  initWordChrome();
+
+  // One editable block, as Word mode mounts it (word-edit.ts): the source is the encoded block after each transaction.
+  const page = document.createElement("div"); page.id = "spell-page";
+  page.style.cssText = "position:fixed;left:20px;top:20px;width:700px;font:16px/1.6 Georgia,serif;background:#fff;z-index:50;padding:8px";
+  const host = document.createElement("div"); host.className = "lab-word-text"; page.append(host); document.body.append(page);
+  const t = (text, ...marks) => S.text(text, marks.map(m => S.marks[m].create()));
+  const doc = S.node("doc", null, [S.node("paragraph", null, [t("Toto je moje "), t("laboratorri", "bold"), t(" práce a voda má teplotyy.")])]);
+  const transactions = [], sources = [];
+  const view = new EditorView(host, {
+    state: EditorState.create({ doc }),
+    attributes: { spellcheck: "false" },
+    dispatchTransaction(tr) { transactions.push(tr); view.updateState(view.state.apply(tr)); if (tr.docChanged) sources.push(encodeInline(view.state.doc)); },
+  });
+  const original = encodeInline(view.state.doc);
+  const attributes = [];
+  new MutationObserver(records => attributes.push(...records)).observe(view.dom, { attributes: true, subtree: true, childList: true, characterData: true });
+  const html = view.dom.innerHTML;
+
+  const calls = { check: [], suggest: [], learn: [], ignore: [] };
+  let checkedAt = [];
+  const backend = {
+    available: async lang => lang === "cs",
+    check: async (words, lang) => { calls.check.push([lang, [...words]]); checkedAt.push(Date.now()); return words.filter(w => /yy$|rri$|aa$/u.test(w)); },
+    suggest: async word => { calls.suggest.push(word); return word === "laboratorri" ? ["laboratoři", "laboratorní"] : word === "teplotyy" ? ["teploty"] : []; },
+    learn: async word => { calls.learn.push(word); },
+    ignore: async word => { calls.ignore.push(word); },
+  };
+  let on = true, active = true;
+  const notes = [], states = [];
+  document.addEventListener("word-spell", e => states.push(e.detail));
+  const spell = initWordSpell({ blocks: page, targets: () => [{ view, lang: "cs" }], active: () => active, enabled: () => on, tracking: () => false, note: m => notes.push(m) }, backend);
+  spell.refresh();
+  const marked = () => [...(CSS.highlights.get("lab-spell") ?? [])].map(r => r.toString()).sort();
+  await until(() => marked().length === 2, "Misspelled words are underlined: " + JSON.stringify(marked()));
+  check(JSON.stringify(marked()) === JSON.stringify(["laboratorri", "teplotyy"]), "Exactly the misspelled words are underlined, also a bold one");
+  check(calls.check.length === 1 && calls.check[0][0] === "cs" && calls.check[0][1].length === new Set(calls.check[0][1]).size, "One batch of distinct words is asked about, in Czech");
+  check(view.dom.innerHTML === html && attributes.length === 0, "Checking adds no class, node or attribute inside the editor");
+  check(transactions.length === 0 && encodeInline(view.state.doc) === original, "Checking dispatches nothing: the source stays byte for byte");
+  check(view.dom.getAttribute("spellcheck") === "false", "WebView2's own speller stays off");
+  check(states.at(-1) === "on" && document.getElementById("ws-lang").textContent === "Čeština", "The status bar says Czech while checking works");
+
+  // Typing: marks before the edit stay at once, the checker is asked only after quiet, and only about new words.
+  const typedAt = Date.now();
+  for (const ch of " A chybaa") { view.dispatch(view.state.tr.insertText(ch, view.state.doc.content.size - 1)); await sleep(40); }
+  const lastKey = Date.now();
+  await sleep(60);
+  check(marked().includes("laboratorri") && marked().includes("teplotyy"), "Underlines before the typed place stay while typing");
+  check(calls.check.length === 1, "No check while typing");
+  await until(() => calls.check.length === 2, "A check follows a pause in typing");
+  check(checkedAt[1] - lastKey >= 500, "The check waits for about 600 ms of quiet: " + (checkedAt[1] - lastKey) + " ms");
+  check(JSON.stringify(calls.check[1][1]) === JSON.stringify(["chybaa"]), "Only the new word is asked about: " + JSON.stringify(calls.check[1][1]));
+  await until(() => marked().includes("chybaa"), "The new misspelled word is underlined");
+  check(typedAt < lastKey, "typed");
+
+  // Right click on an underlined word: suggestions, Přidat do slovníku, Ignorovat.
+  const rightClick = word => {
+    const range = [...CSS.highlights.get("lab-spell")].find(r => r.toString() === word);
+    const box = range.getClientRects()[0], x = box.left + box.width / 2, y = box.top + box.height / 2;
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y });
+    document.elementFromPoint(x, y).dispatchEvent(event);
+    return event;
+  };
+  const menu = () => document.querySelector("body > .menu");
+  const labels = () => [...menu().querySelectorAll(".menu-item .menu-label")].map(l => l.textContent);
+  const choose = title => [...menu().querySelectorAll(".menu-item")].find(row => row.querySelector(".menu-label").textContent === title).click();
+  const before = transactions.length, sourcesBefore = sources.length, textBefore = encodeInline(view.state.doc);
+  check(rightClick("laboratorri").defaultPrevented, "A right click on an underlined word opens the spelling menu");
+  await until(() => menu(), "The menu appears");
+  check(JSON.stringify(labels()) === JSON.stringify(["laboratoři", "laboratorní", "Přidat do slovníku", "Ignorovat"]), "Suggestions, then Přidat do slovníku and Ignorovat: " + JSON.stringify(labels()));
+  choose("laboratoři");
+  check(!menu(), "The menu closes");
+  check(transactions.length === before + 1 && sources.length === sourcesBefore + 1, "A correction is one transaction");
+  const tr = transactions.at(-1);
+  check(tr.getMeta("uiEvent") === "spell" && !tr.getMeta("labFormat"), "It is its own undo step and tracked changes still see it");
+  check(sources.at(-1) === textBefore.replace("laboratorri", "laboratoři"), "Only the word changes in the source, its bold stays: " + sources.at(-1));
+  await until(() => !marked().includes("laboratorri") && marked().includes("teplotyy"), "The corrected word is no longer underlined, others still are");
+
+  // Ignorovat: only this session, no edit.
+  const count = transactions.length;
+  // Right away, before the next frame: the marks have followed the correction already.
+  check(rightClick("teplotyy").defaultPrevented, "A right click just after a correction finds the moved word");
+  await until(() => menu(), "Menu for the second word");
+  choose("Ignorovat");
+  await until(() => !marked().includes("teplotyy"), "An ignored word is no longer underlined");
+  check(JSON.stringify(calls.ignore) === '["teplotyy"]' && transactions.length === count, "Ignorovat tells the checker and edits nothing");
+
+  // Přidat do slovníku: only on this explicit click, and the word is then known.
+  rightClick("chybaa"); await until(() => menu(), "Menu for a word without suggestions");
+  check(JSON.stringify(labels()) === JSON.stringify(["Žádné návrhy", "Přidat do slovníku", "Ignorovat"]), "No suggestions is said, not hidden");
+  check(menu().querySelector(".menu-item").getAttribute("aria-disabled") === "true", "Žádné návrhy cannot be chosen");
+  choose("Přidat do slovníku");
+  await until(() => marked().length === 0, "A learned word is no longer underlined");
+  check(JSON.stringify(calls.learn) === '["chybaa"]' && transactions.length === count, "Přidat do slovníku saves the word once and edits nothing");
+
+  // A right click elsewhere keeps its usual behaviour.
+  const plain = view.dom.querySelector("p");
+  const box = plain.getBoundingClientRect();
+  const other = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 3, clientY: box.top + box.height / 2 });
+  plain.dispatchEvent(other);
+  await sleep(50);
+  check(!other.defaultPrevented && !menu(), "A right click on a correct word is left alone");
+
+  // The setting turns the underline off, and the status bar says so.
+  view.dispatch(view.state.tr.insertText(" dalšíí", view.state.doc.content.size - 1));
+  await until(() => marked().includes("dalšíí") === false && calls.check.length >= 3, "The next new word is asked about");
+  backend.check = async (words, lang) => { calls.check.push([lang, [...words]]); return words; };
+  view.dispatch(view.state.tr.insertText(" novéé", view.state.doc.content.size - 1));
+  await until(() => marked().includes("novéé"), "A new misspelled word is underlined");
+  on = false;
+  document.getElementById("setting-spell").dispatchEvent(new Event("change"));
+  await until(() => marked().length === 0, "Turning spell check off removes the underline");
+  check(states.at(-1) === "off" && document.getElementById("ws-lang").textContent.includes("vypnutá"), "The status bar says spell check is off");
+  on = true;
+  document.getElementById("setting-spell").dispatchEvent(new Event("change"));
+  await until(() => marked().includes("novéé") && states.at(-1) === "on", "Turning it on brings the underline back");
+
+  // Leaving Word mode removes the underline.
+  active = false;
+  document.dispatchEvent(new CustomEvent("lab-mode", { detail: "latex" }));
+  await until(() => marked().length === 0, "Other modes show no Word-mode underline");
+
+  // A computer without the Czech checker: one short note, no underline, a truthful status bar.
+  const missing = await import("/src/word-spell-ui.ts?missing");
+  const page2 = document.createElement("div"); page2.style.cssText = "position:fixed;left:20px;top:300px;width:700px;background:#fff;z-index:50";
+  const host2 = document.createElement("div"); page2.append(host2); document.body.append(page2);
+  const view2 = new EditorView(host2, { state: EditorState.create({ doc: S.node("doc", null, [S.node("paragraph", null, [t("Chybaa slovoo.")])]) }) });
+  const notes2 = [];
+  const asked = [];
+  const spell2 = missing.initWordSpell({ blocks: page2, targets: () => [{ view: view2, lang: "cs" }], active: () => true, enabled: () => true, tracking: () => false, note: m => notes2.push(m) },
+    { ...backend, available: async () => false, check: async w => { asked.push(w); return w; } });
+  spell2.refresh();
+  await until(() => states.at(-1) === "missing", "The missing checker is reported");
+  view2.dispatch(view2.state.tr.insertText("x", 1));
+  spell2.refresh(); await sleep(900);
+  check(notes2.length === 1 && /nefunguje/u.test(notes2[0]), "The note is shown once: " + JSON.stringify(notes2));
+  check(asked.length === 0 && marked().length === 0, "Nothing is asked and nothing is underlined");
+  check(document.getElementById("ws-lang").textContent === "Čeština · bez kontroly pravopisu", "The status bar does not claim a check that does not run");
+  check(ipc.length === 0, "No real IPC was used: " + ipc.join());
+
+  // Review: the keyboard's menu key (or Shift+F10) gives a contextmenu with button -1 at the caret; it opens the menu too.
+  page.remove(); page2.remove();
+  const { sessionWords } = await import("/src/prose.ts");
+  check([...sessionWords].sort().join() === "chybaa,teplotyy", "The ignored and the added word are shared with the LaTeX editor: " + [...sessionWords].join());
+  sessionWords.clear();
+  const page4 = document.createElement("div"); page4.style.cssText = "position:fixed;left:20px;top:20px;width:700px;background:#fff;z-index:100;font:16px/1.6 Georgia,serif";
+  const host4 = document.createElement("div"); page4.append(host4); document.body.append(page4);
+  const keyed = await import("/src/word-spell-ui.ts?keyboard");
+  const view4 = new EditorView(host4, { state: EditorState.create({ doc: S.node("doc", null, [S.node("paragraph", null, [t("Druhá chybaa tady.")])]) }) });
+  let keyActive = true;
+  const spell4 = keyed.initWordSpell({ blocks: page4, targets: () => [{ view: view4, lang: "cs" }], active: () => keyActive, enabled: () => true, tracking: () => false, note: () => {} },
+    { ...backend, check: async w => w.filter(x => x.endsWith("aa")), suggest: async () => ["chyba"] });
+  spell4.refresh();
+  await until(() => marked().includes("chybaa"), "The word is underlined for the keyboard check");
+  const caret = view4.coordsAtPos(9);
+  const keyEvent = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: -1, clientX: caret.left, clientY: (caret.top + caret.bottom) / 2 });
+  view4.dom.querySelector("p").dispatchEvent(keyEvent);
+  check(keyEvent.defaultPrevented, "The menu key on an underlined word opens the spelling menu");
+  await until(() => menu() && labels()[0] === "chyba", "The keyboard menu offers the suggestion");
+  document.querySelector("body > .menu").remove();
+  keyActive = false; page4.remove();
+
+  // Review: a chapter of a thesis is one long editor. Only the words near the screen are painted (finding thousands of
+  // places on every key made typing slow), and scrolling paints the words that come near.
+  const big = await import("/src/word-spell-ui.ts?big");
+  const page3 = document.createElement("div"); page3.style.cssText = "position:fixed;left:20px;top:20px;width:700px;height:400px;overflow:auto;background:#fff;z-index:100;font:16px/1.6 Georgia,serif";
+  const host3 = document.createElement("div"); page3.append(host3); document.body.append(page3);
+  const many = Array.from({ length: 600 }, (_, i) => S.node("paragraph", null, [t(`Odstavec ${i} má jednu chybaa a pak správný text, který pokračuje dál až do konce řádku.`)]));
+  const view3 = new EditorView(host3, { state: EditorState.create({ doc: S.node("doc", null, many) }), attributes: { spellcheck: "false" } });
+  const spell3 = big.initWordSpell({ blocks: page3, targets: () => [{ view: view3, lang: "cs" }], active: () => true, enabled: () => true, tracking: () => false, note: () => {} },
+    { ...backend, check: async w => w.filter(x => x.endsWith("aa")) });
+  spell3.refresh();
+  await until(() => marked().length > 0, "The long editor is checked");
+  check(marked().length < 300, "Only the words near the screen are painted, not all 600: " + marked().length);
+  const inBox = () => { const box = page3.getBoundingClientRect(); return [...CSS.highlights.get("lab-spell") ?? []].filter(r => { const b = r.getBoundingClientRect(); return b.height && b.top >= box.top && b.bottom <= box.bottom; }).length; };
+  check(inBox() > 0, "The words on the screen are underlined");
+  page3.scrollTop = page3.scrollHeight - 400;
+  await until(() => inBox() > 0, "After scrolling to the end, the words there are underlined");
+  const keys = [];
+  for (let k = 0; k < 5; k++) { const a = performance.now(); view3.dispatch(view3.state.tr.insertText("x", view3.state.doc.content.size - 2)); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); keys.push(performance.now() - a); }
+  check(marked().length < 300, "Typing does not paint the whole chapter: " + marked().length);
+  page3.remove();
+
+  // Review: the LaTeX editor asks in parts. Windows answers at most 5000 words a call; a long chapter has more.
+  const sizes = [];
+  window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+    if (command === "spell_available") return true;
+    if (command === "spell_check") { sizes.push(args.words.length); if (args.words.length > 5000) throw "Příliš mnoho slov najednou."; return args.words.filter(w => w.endsWith("aa")); }
+    throw Error(`Unexpected IPC: ${command}`);
+  } };
+  const { EditorView: CodeView } = await import("codemirror");
+  const { spellExtension } = await import("/src/spell.ts");
+  const letters = i => String.fromCharCode(97 + i % 26, 97 + Math.floor(i / 26) % 26, 97 + Math.floor(i / 676) % 26);
+  const lines = ["Úvodní chybaa věta."];
+  for (let i = 0; i < 6000; i += 20) lines.push(Array.from({ length: 20 }, (_, k) => "sl" + letters(i + k)).join(" "));
+  const latex = document.createElement("div"); latex.style.cssText = "position:fixed;left:0;top:0;width:600px;height:300px;z-index:100;background:#fff"; document.body.append(latex);
+  const code = new CodeView({ doc: lines.join("\n"), extensions: [spellExtension("kapitola.tex")], parent: latex });
+  await until(() => latex.querySelector(".cm-misspelled")?.textContent === "chybaa", "The LaTeX editor underlines a word in a long chapter: " + JSON.stringify(sizes), 8000);
+  check(sizes.length > 1 && sizes.every(n => n <= 1000), "It asks in parts of at most 1000 words: " + JSON.stringify(sizes));
+  // Native run: the menu of the LaTeX editor is in Czech, and its ignored word is accepted in Word mode at once.
+  const chybaa = () => [...latex.querySelectorAll(".cm-misspelled")].some(m => m.textContent === "chybaa");
+  const mark = latex.querySelector(".cm-misspelled").getBoundingClientRect();
+  const invokeBefore = window.__TAURI_INTERNALS__.invoke, ignoredThere = [];
+  window.__TAURI_INTERNALS__.invoke = async (command, args) => command === "spell_suggest" ? [] : command === "spell_ignore" ? void ignoredThere.push(args.word) : invokeBefore(command, args);
+  latex.querySelector(".cm-misspelled").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: mark.left + mark.width / 2, clientY: mark.top + mark.height / 2 }));
+  await until(() => menu(), "The LaTeX editor opens the spelling menu");
+  check(JSON.stringify(labels()) === JSON.stringify(["Žádné návrhy", "Přidat do slovníku", "Ignorovat"]), "Its labels are Czech: " + JSON.stringify(labels()));
+  choose("Ignorovat");
+  await until(() => !chybaa(), "The ignored word is no longer underlined in the LaTeX editor");
+  check(ignoredThere.join() === "chybaa" && sessionWords.has("chybaa"), "Word mode knows the word ignored in the LaTeX editor");
+  // And the other way round: a word added in Word mode loses its underline in the LaTeX editor.
+  sessionWords.clear(); document.dispatchEvent(new CustomEvent("spell-own-word"));
+  await until(() => chybaa(), "The underline is back for the next check");
+  sessionWords.add("chybaa"); document.dispatchEvent(new CustomEvent("spell-own-word"));
+  await until(() => !chybaa(), "A word added in Word mode loses its underline in the LaTeX editor");
+  // Review: the text changed between the right click and the choice (the suggestions come later): the correction must not
+  // overwrite the letters that stand in the old place now.
+  sessionWords.clear(); document.dispatchEvent(new CustomEvent("spell-own-word"));
+  await until(() => chybaa(), "The underline is back for the late correction");
+  window.__TAURI_INTERNALS__.invoke = async (command, args) => command === "spell_suggest" ? ["chyba"] : invokeBefore(command, args);
+  const late = [...latex.querySelectorAll(".cm-misspelled")].find(m => m.textContent === "chybaa"), lateBox = late.getBoundingClientRect();
+  late.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: lateBox.left + lateBox.width / 2, clientY: lateBox.top + lateBox.height / 2 }));
+  await until(() => menu() && labels()[0] === "chyba", "The correction is offered");
+  code.dispatch({ changes: { from: 0, insert: "Ano. " } });
+  const shifted = code.state.doc.toString();
+  choose("chyba");
+  check(code.state.doc.toString() === shifted, "A late correction leaves the changed text alone: " + code.state.sliceDoc(0, 40));
+  code.dispatch({ changes: { from: 0, to: code.state.doc.length, insert: lines.join("\n") } });
+  await until(() => chybaa(), "The word is underlined again");
+  const again = [...latex.querySelectorAll(".cm-misspelled")].find(m => m.textContent === "chybaa"), againBox = again.getBoundingClientRect();
+  again.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: againBox.left + againBox.width / 2, clientY: againBox.top + againBox.height / 2 }));
+  await until(() => menu() && labels()[0] === "chyba", "The correction is offered again");
+  choose("chyba");
+  check(code.state.doc.toString() === lines.join("\n").replace("chybaa", "chyba"), "In unchanged text the correction is written: " + code.state.sliceDoc(0, 40));
+  code.destroy(); latex.remove();
+  result.textContent = JSON.stringify({ ok: true, checks });
+} catch (error) {
+  result.textContent = JSON.stringify({ ok: false, error: String(error?.stack || error) });
+}
+</script>

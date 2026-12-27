@@ -42,7 +42,7 @@ try {
   check(cards.every(c => c.querySelector(".sp-page")), "Every card has a small first page");
   const thesis = cards.find(c => c.dataset.template === "tul-thesis");
   check(thesis === cards[0] && thesis.querySelector(".start-badge").textContent === "Word i LaTeX", "The thesis comes first and says it opens in Word mode");
-  check(cards.filter(c => c.querySelector(".start-badge.word")).map(c => c.dataset.template).join() === "tul-thesis,tul-semester,blank", "WORD-TEMPL-001a: the thesis, the semester work and the blank document have the Word badge");
+  check(cards.filter(c => c.querySelector(".start-badge.word")).map(c => c.dataset.template).join() === "tul-thesis,tul-semester,tul-presentation,blank", "WORD-TEMPL-001a, WORD-SLIDES-001: the thesis, the semester work, the presentation and the blank document have the Word badge");
   thesis.click();
   check(created.at(-1) === "tul-thesis", "A card opens the wizard with its template");
   $("start-more").click();
