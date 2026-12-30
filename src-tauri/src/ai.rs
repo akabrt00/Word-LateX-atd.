@@ -209,15 +209,16 @@ async fn run(req: Request, send: &(dyn Fn(Event) + Send + Sync)) -> Result<Optio
 
     // Server-sent events: "data: {...}" lines, one event per blank-line-separated block.
     let mut stream = resp.bytes_stream();
-    let mut buffer = String::new();
+    // Bytes, because the network may cut a letter in two; a finished line has all of its letters.
+    let mut buffer: Vec<u8> = Vec::new();
     let mut reason: Option<String> = None;
     while let Some(chunk) = stream.next().await {
         if cancelled(req.id) {
             return Ok(Some("cancelled".into()));
         }
-        buffer.push_str(&String::from_utf8_lossy(&chunk.map_err(|e| e.to_string())?));
-        while let Some(end) = buffer.find('\n') {
-            let line = buffer[..end].trim_end_matches('\r').to_string();
+        buffer.extend_from_slice(&chunk.map_err(|e| e.to_string())?);
+        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+            let line = String::from_utf8_lossy(&buffer[..end]).trim_end_matches('\r').to_string();
             buffer.drain(..=end);
             let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
             if data == "[DONE]" {
@@ -294,9 +295,14 @@ mod tests {
     /// A one-request HTTP server answering with `status` and `body`; returns its address and the
     /// request it received (headers and body).
     fn serve(status: &str, content_type: &str, body: &str) -> (String, std::thread::JoinHandle<String>) {
+        serve_in_pieces(status, content_type, vec![body.as_bytes().to_vec()])
+    }
+
+    /// The same, with the body reaching the client piece by piece as a slow network delivers it.
+    fn serve_in_pieces(status: &str, content_type: &str, pieces: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = format!("http://{}/v1", listener.local_addr().unwrap());
-        let (status, content_type, body) = (status.to_string(), content_type.to_string(), body.to_string());
+        let (status, content_type) = (status.to_string(), content_type.to_string());
         let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = Vec::new();
@@ -316,8 +322,15 @@ mod tests {
                     break;
                 }
             }
-            let reply = format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n{body}");
+            let reply = format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n");
+            stream.set_nodelay(true).unwrap();
             stream.write_all(reply.as_bytes()).unwrap();
+            for (i, piece) in pieces.iter().enumerate() {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                stream.write_all(piece).unwrap();
+            }
             String::from_utf8_lossy(&request).to_string()
         });
         (addr, handle)
@@ -366,6 +379,28 @@ mod tests {
         assert_eq!(body["messages"][1]["content"], "Hello?");
         assert_eq!(body["max_tokens"], 100);
         assert_eq!(body["stream"], true);
+    }
+
+    #[test]
+    fn a_letter_split_by_the_network_arrives_whole() {
+        for (kind, sse) in [
+            ("compatible", "data: {\"choices\":[{\"delta\":{\"content\":\"Příliš 🙂\"}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\" kůň\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
+            ("anthropic", "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Příliš 🙂 kůň\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"),
+        ] {
+            // cut inside ř, inside 🙂 and inside ů
+            let cuts = [sse.find('ř').unwrap() + 1, sse.find('🙂').unwrap() + 2, sse.find('ů').unwrap() + 1];
+            let mut pieces = Vec::new();
+            let mut from = 0;
+            for cut in cuts.into_iter().chain([sse.len()]) {
+                pieces.push(sse.as_bytes()[from..cut].to_vec());
+                from = cut;
+            }
+            let (addr, server) = serve_in_pieces("200 OK", "text/event-stream", pieces);
+            let (result, text) = collect(request(kind, &addr, None));
+            result.unwrap();
+            assert_eq!(text, "Příliš 🙂 kůň", "{kind}");
+            server.join().unwrap();
+        }
     }
 
     #[test]

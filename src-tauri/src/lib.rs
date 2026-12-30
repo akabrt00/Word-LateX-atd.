@@ -1935,8 +1935,24 @@ fn git_init(root: String) -> Result<String, String> {
 struct SearchMatch {
     file: String,
     line: usize,
+    /// UTF-16 units from the start of the line, the way the editor counts.
     col: usize,
     text: String,
+}
+
+/// Where `line` first holds the query, in UTF-16 units. `q` is in lower case unless `case_sensitive`.
+fn match_column(line: &str, q: &str, case_sensitive: bool) -> Option<usize> {
+    if case_sensitive {
+        return line.find(q).map(|at| line[..at].encode_utf16().count());
+    }
+    let at = line.to_lowercase().find(q)?;
+    // Lower case can be longer or shorter than the letter itself, so count along the original line.
+    let mut lowered = 0;
+    let before = line.chars().take_while(|c| {
+        lowered += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        lowered <= at
+    });
+    Some(before.map(char::len_utf16).sum())
 }
 
 #[tauri::command]
@@ -1960,8 +1976,7 @@ fn search_project(root: String, query: String, case_sensitive: bool) -> Result<V
                 .to_string_lossy()
                 .replace('\\', "/");
             for (i, line) in content.lines().enumerate() {
-                let hay = if case_sensitive { line.to_string() } else { line.to_lowercase() };
-                if let Some(col) = hay.find(&q) {
+                if let Some(col) = match_column(line, &q, case_sensitive) {
                     results.push(SearchMatch { file: rel.clone(), line: i + 1, col, text: line.to_string() });
                     if results.len() >= 500 { return Ok(results); }
                 }
@@ -2417,17 +2432,25 @@ fn citation_key(first_author: &str, year: &str) -> String {
 }
 
 /// Splits a BibTeX entry into its type and (name, value) fields, values without their delimiters.
+/// None when the entry has no type or its braces or quotes don't pair up.
 fn parse_bibtex(raw: &str) -> Option<(String, Vec<(String, String)>)> {
     let raw = raw.trim();
     let open = raw.find('{')?;
-    let kind = raw.strip_prefix('@')?[..open - 1].trim().to_lowercase();
-    let body = &raw[open + 1..raw.rfind('}')?];
+    let kind = raw[..open].strip_prefix('@')?.trim().to_lowercase();
+    if kind.is_empty() || !kind.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let body = &raw[open + 1..];
     // Fields are separated by the commas that sit outside every brace and quote.
     let mut parts = Vec::new();
-    let (mut depth, mut quoted, mut start) = (0i32, false, 0usize);
+    let (mut depth, mut quoted, mut start, mut end) = (0usize, false, 0usize, None);
     for (i, c) in body.char_indices() {
         match c {
             '{' => depth += 1,
+            '}' if depth == 0 => {
+                end = Some(i); // the entry's own closing brace
+                break;
+            }
             '}' => depth -= 1,
             '"' if depth == 0 => quoted = !quoted,
             ',' if depth == 0 && !quoted => {
@@ -2437,7 +2460,10 @@ fn parse_bibtex(raw: &str) -> Option<(String, Vec<(String, String)>)> {
             _ => {}
         }
     }
-    parts.push(&body[start..]);
+    if quoted {
+        return None;
+    }
+    parts.push(&body[start..end?]);
     let fields = parts
         .into_iter()
         .skip(1) // the citation key
@@ -2464,7 +2490,11 @@ fn format_bibtex(kind: &str, key: &str, fields: &[(String, String)]) -> String {
 
 /// What doi.org returns, given our own key and laid out one field per line.
 fn tidy_doi_bibtex(raw: &str) -> Result<Citation, String> {
-    let (kind, mut fields) = parse_bibtex(raw).ok_or("No record was found for that DOI.")?;
+    let (kind, mut fields) = parse_bibtex(raw).ok_or(if raw.trim_start().starts_with('@') {
+        "Záznam k tomuto DOI je poškozený. Přidejte zdroj ručně."
+    } else {
+        "No record was found for that DOI."
+    })?;
     let get = |name: &str, fields: &[(String, String)]| {
         fields.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).unwrap_or_default()
     };
@@ -3956,6 +3986,51 @@ mod tests {
         assert!(matches!(classify_paper_id("arXiv:1412.6980v9"), Some(PaperId::Arxiv(a)) if a == "1412.6980v9"));
         assert!(matches!(classify_paper_id("https://arxiv.org/abs/hep-th/9901001"), Some(PaperId::Arxiv(_))));
         assert!(classify_paper_id("knuth 1984").is_none());
+    }
+
+    #[test]
+    fn a_damaged_doi_record_is_refused_in_plain_words() {
+        for raw in [
+            "@article}{",                                             // closed before it was opened
+            "@article{Novak_2020, title={Měření}, author={Novák, J.", // cut off on the way
+            "@article{Novak_2020, title={Měření}, year={2020}",       // only the last brace is missing
+            "@article{Novak_2020, title={Měření, year={2020}}",       // a value that never ends
+            "@article{Novak_2020, title=\"Měření, year={2020}}",
+            "@art}icle{Novak_2020, title={Měření}}",
+            "@{Novak_2020, title={Měření}}",
+        ] {
+            let error = tidy_doi_bibtex(raw).map(|c| c.bibtex).unwrap_err();
+            assert_eq!(error, "Záznam k tomuto DOI je poškozený. Přidejte zdroj ručně.", "{raw}");
+        }
+        for raw in ["", "}{", "<html>{}</html>"] {
+            assert_eq!(tidy_doi_bibtex(raw).map(|c| c.bibtex).unwrap_err(), "No record was found for that DOI.", "{raw}");
+        }
+    }
+
+    #[test]
+    fn text_after_a_doi_record_is_not_part_of_it() {
+        let c = tidy_doi_bibtex("@article{Novak_2020, title={Měření {CO2}, část 1}, author=\"Novák, J.\", year=2020}\n}\n<!-- {x} -->").unwrap();
+        assert_eq!(c.bibtex, "@article{novk2020,\n  title  = {Měření {CO2}, část 1},\n  author = {Novák, J.},\n  year   = {2020}\n}\n");
+    }
+
+    #[test]
+    fn a_search_hit_is_where_the_editor_counts_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        // the editor counts UTF-16 units: ř is 1, 🙂 is 2; İ is longer in lower case, K (Kelvin) shorter
+        let lines = ["Příliš žluťoučký kůň", "🙂 kůň", "İİ kůň", "\u{212a}\u{212a} kůň", "plain kůň", "KŮŇ", "ΟΔΟΣ kůň"];
+        std::fs::write(dir.path().join("main.tex"), lines.join("\r\n")).unwrap();
+        let units = |line: &str, word: &str| line[..line.find(word).unwrap()].encode_utf16().count();
+
+        let found = search_project(root.clone(), "Kůň".into(), false).unwrap();
+        let expected: Vec<usize> = lines.iter().map(|l| units(l, if *l == "KŮŇ" { "KŮŇ" } else { "kůň" })).collect();
+        assert_eq!(found.iter().map(|m| m.col).collect::<Vec<_>>(), expected);
+        assert_eq!(found.iter().map(|m| m.line).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7]);
+
+        let found = search_project(root.clone(), "kůň".into(), true).unwrap();
+        assert_eq!(found.iter().map(|m| (m.line, m.col)).collect::<Vec<_>>(), [(1, 17), (2, 3), (3, 3), (4, 3), (5, 6), (7, 5)]);
+        // a word whose lower case depends on its place still matches
+        assert_eq!(search_project(root, "ΟΔΟΣ".into(), false).unwrap()[0].line, 7);
     }
 
     #[test]
