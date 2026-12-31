@@ -932,6 +932,8 @@ function crowded(index: number, last: number): number {
   const { rise } = reachOf(index, false), fall = above === "float" ? 2.33 : heading ? DEEP.test((parts[last].view?.state.doc ?? parts[last].model)?.lastChild?.textContent ?? "") ? .1945 * look.headings[heading.heading - 1].size : 0 : fallAbove(index, last);
   return Math.max(0, fall + rise + 1 - look.body.line);
 }
+/** Headings of the thesis have a strut; the first line under a figure below them stands by it (page-sheets.ts). */
+export const HEADING_LOW = [5.17, 5.17, 5.17, 4.35];
 const DEEP = /[gjpqyýQ,;()[\]{}|]/u;
 /** The same for this formula and what stands above it; formulas of rows have it in their own rows. */
 function highFormula(index: number, last: number, joined: boolean, boxed: boolean): number {
@@ -1761,6 +1763,16 @@ function endParsep(look: Look, list: PMNode, level: number): number {
   const last = list.lastChild?.lastChild;
   return isList(last) ? endParsep(look, last!, level + 1) : parsepOf(look, list, level);
 }
+/** Does this node of a paragraph still stand where its item begins? A label or a space of its own does not begin the text. */
+const leadsItem = (paragraph: PMNode, n: number) => { for (let k = 0; k < n; k++) if (!/^\\(?:label|index|vspace|smallskip|medskip|bigskip)(?![A-Za-z@])/u.test(paragraph.child(k).attrs.source as string ?? "")) return false; return true; };
+/** What stands above a paragraph that begins with a table: its depth in TeX and how far under its baseline it is drawn, pt. */
+function depthOver(over: PMNode, look: Look): { low: number; foot: number } {
+  const foot = boxBottom(look, "text"), lines = cache.get(over)?.laid?.lines, shown = lines?.[lines.length - 1]?.shown;
+  if (shown) return { low: shown.low ?? 0, foot: shown.foot ?? foot };
+  const deep = DEEP.test(over.textBetween(Math.min(lastLine(over), over.content.size), over.content.size, "", " "));
+  if (over.type === S.heading) { const level = (over.attrs.level as number) - 1; return { low: look.id === "thesis" ? HEADING_LOW[level] ?? 0 : deep ? .1945 * (look.headings[level]?.size ?? look.body.size) : 0, foot }; }
+  return { low: deep ? 2.4 : 0, foot };
+}
 /** Places the formulas of a paragraph among its lines: the space TeX has around each of them, and how high its box is. */
 function placeShown(paragraph: PMNode, laid: Laid | null, place: Place, look: Look): Map<number, string> {
   const out = new Map<number, string>(), { line } = look.body, high = 8.33;
@@ -1784,13 +1796,16 @@ function placeShown(paragraph: PMNode, laid: Laid | null, place: Place, look: Lo
       // Its middle stands on the axis of formulas. center has \topsep around itself, in a list twice its \parsep.
       const axis = look.body.size / 4, rise = grid.height / 2 + axis, fall = grid.height / 2 - axis, i = laid?.lines.findIndex(l => l.from <= at && at < l.to) ?? -1, over = laid?.lines[i - 1], apart = place.apart ?? look.lists.paragraph - line;
       const low = over && DEEP.test(paragraph.textBetween(over.from, over.to, "", " ")) ? 2.4 : 0, next = paragraph.maybeChild(n + 1), split = isBlank(paragraph.maybeChild(n - 1));
-      const up = touch(low, rise) + (grid.middle ? 2 * apart + (split ? PARTOPSEP : apart) : 0), under = grid.middle ? 2 * apart + (split ? PARTOPSEP : 0) + (next && !isBlank(next) ? apart : 0) : 0;
-      const height = Math.max(rise, boxTop(look, "text")) + Math.max(fall, boxBottom(look, "text")) + touch(fall, high);
+      // Right behind \item center has neither, only the space of the paragraph that follows it.
+      const bare = grid.middle && !!place.opens && leadsItem(paragraph, n), above = !over && place.over;
+      const up = (above ? Math.max(line, above.low + rise + 1) - above.foot - Math.max(rise, boxTop(look, "text")) : touch(low, rise)) + (grid.middle && !bare ? 2 * apart + (split ? PARTOPSEP : apart) : 0);
+      const under = grid.middle ? (bare ? 0 : 2 * apart + (split ? PARTOPSEP : 0)) + (next && !isBlank(next) ? apart : 0) : 0;
+      const foot = Math.max(fall, boxBottom(look, "text")) + touch(fall, high), height = Math.max(rise, boxTop(look, "text")) + foot;
       // center gives \topsep and \partopsep, a table of its own paragraph only \parsep, which is already the one of the empty line.
       const [top, par] = apart > 4 ? [[4, 6], [2.5, 1]] : apart ? [[2.5, 1], [1, 1]] : [[0, 0], [0, 0]], own = split ? [2, 2] : [0, 0], text = next && !isBlank(next) ? par : [0, 0];
-      const give = grid.middle ? { above: split ? top.map((v, k) => v + own[k]) : top.map((v, k) => v + par[k]), under: top.map((v, k) => v + own[k] + text[k]), item: top.map((v, k) => v + own[k] + par[k]), cells: grid.box } : { cells: grid.box };
-      if (i >= 0) laid!.lines[i].shown = { up, height, rise: Math.max(rise, boxTop(look, "text")), under, short: true, give };
-      out.set(at, `padding-top:${px(Math.max(0, up))};${up < 0 ? `margin-top:${px(up)};` : ""}height:${px(height + (next ? under : 0))}`);
+      const give = grid.middle && !bare ? { above: split ? top.map((v, k) => v + own[k]) : top.map((v, k) => v + par[k]), under: top.map((v, k) => v + own[k] + text[k]), item: top.map((v, k) => v + own[k] + par[k]), cells: grid.box } : { cells: grid.box };
+      if (i >= 0) laid!.lines[i].shown = { up, height, rise: Math.max(rise, boxTop(look, "text")), under, short: true, give, low: fall, foot };
+      out.set(at, `padding-top:${px(Math.max(0, up))};${up < 0 ? `margin-top:${px(up)};--pdf-closer:${px(up)};` : ""}height:${px(height + (next ? under : 0))}`);
       return;
     }
     const tex = displayTex(node), own = tex === null ? null : measured.get(tex), i = laid?.lines.findIndex(l => l.from <= at && at < l.to) ?? -1;
@@ -1802,8 +1817,8 @@ function placeShown(paragraph: PMNode, laid: Laid | null, place: Place, look: Lo
     const rowed = ROWED.test(node.attrs.source as string), short = !rowed && (before !== null || begins && (/^\s*(?:\$\$|\\begin\{equation\})/u.test(node.attrs.source as string) || gapBetween(look, "text", "formula") === gapBetween(look, "text", "equation")) || !!over && laid!.reaches![i - 1] + 2 * quadOf(look) <= (place.width - own.width) / 2), under = short ? SHORT_SKIP : DISPLAY_SKIP;
     const low = over && DEEP.test(paragraph.textBetween(over.from, over.to, "", " ")) ? 2.4 : 0, rise = own.rise!, fall = own.fall!;
     const up = (begins ? line : 0) + (short ? 0 : DISPLAY_SKIP) + (before !== null ? 0 : touch(low, rowed ? 0 : rise)) + (rowed ? .27 : 0);
-    const height = Math.max(rise, boxTop(look, "text")) + Math.max(fall, boxBottom(look, "text")) + (rowed ? .12 : touch(fall, behind === null ? high : ROWED.test(paragraph.child(n + 1).attrs.source as string) ? 0 : measured.get(behind)?.rise ?? 0));
-    if (i >= 0) laid!.lines[i].shown = { up, height, rise: Math.max(rise, boxTop(look, "text")), under, short, ...begins ? { empty: boxTop(look, "text") } : {} };
+    const foot = Math.max(fall, boxBottom(look, "text")) + (rowed ? .12 : touch(fall, behind === null ? high : ROWED.test(paragraph.child(n + 1).attrs.source as string) ? 0 : measured.get(behind)?.rise ?? 0)), height = Math.max(rise, boxTop(look, "text")) + foot;
+    if (i >= 0) laid!.lines[i].shown = { up, height, rise: Math.max(rise, boxTop(look, "text")), under, short, low: rowed ? Math.max(fall, .3 * line) : fall, foot, ...begins ? { empty: boxTop(look, "text") } : {} };
     out.set(at, `${up < 0 ? "margin" : "padding"}-top:${px(up)};height:${px(height + (last ? 0 : under))};--pdf-tag:${px(Math.max(0, up) + Math.max(rise, boxTop(look, "text")) - boxTop(look, "text"))}`);
   });
   return out;
@@ -1913,6 +1928,10 @@ type Place = { width: number; indent: number; justify: boolean; base: Base; loos
   item?: boolean; goesOn?: boolean;
   /** Nothing stands before its text in TeX, not even an empty indent (BreakOptions.bare). */
   bare?: boolean;
+  /** The first of an item: center has no space around itself there. */
+  opens?: boolean;
+  /** For a paragraph that begins with a table: how deep in TeX the line above it reaches, and how far it is drawn, pt. */
+  over?: { low: number; foot: number };
   /** For a paragraph with a picture in it: how deep the line above it reaches, pt. */
   low?: number };
 /** A formula in a text of another size than that of the text; `whole`: no line ends in it. */
@@ -1923,7 +1942,7 @@ const cache = new WeakMap<PMNode, { key: string; laid: Laid | null; marks: Drawn
 /** How high the pictures among these characters of a paragraph are, pt; 0 without one. */
 export const insetHigh = (paragraph: PMNode, from: number, to: number) => Math.max(0, ...(cache.get(paragraph)?.marks ?? []).map(m => m.shot && m.at >= from && m.at < to ? m.shot.height : 0));
 function lay(paragraph: PMNode, place: Place, look: Look) {
-  const id = [active!.version, place.width, place.indent, place.justify, place.base.size, place.base.style.family ?? "", place.base.style.bold ?? "", place.base.style.italic ?? "", place.loose ?? "", place.apart ?? "", place.low ?? "", place.lead ?? "", place.title ?? "", place.item ?? "", place.goesOn ?? "", place.bare ?? "", notesOf(paragraph) ? place.notes : "", numbersIn(paragraph)].join("|");
+  const id = [active!.version, place.width, place.indent, place.justify, place.base.size, place.base.style.family ?? "", place.base.style.bold ?? "", place.base.style.italic ?? "", place.loose ?? "", place.apart ?? "", place.low ?? "", place.opens ?? "", place.over ? `${place.over.low}/${place.over.foot}` : "", place.lead ?? "", place.title ?? "", place.item ?? "", place.goesOn ?? "", place.bare ?? "", notesOf(paragraph) ? place.notes : "", numbersIn(paragraph)].join("|");
   const old = cache.get(paragraph);
   if (old?.key === id) return old;
   const textStyle = styleOf(look, place.base), plain = textStyle([]).style, width = active!.metrics.width.bind(active!.metrics);
@@ -2025,6 +2044,7 @@ const lastLine = (paragraph: PMNode) => { const lines = cache.get(paragraph)?.la
 const hasInset = (node: PMNode) => { let found = false; node.forEach(n => { if (n.type === S.raw && (n.attrs.source as string).startsWith("\\includegraphics")) found = true; }); return found; };
 function paragraphDecorations(out: Decoration[], paragraph: PMNode, pos: number, place: Place, look: Look, attrs: Record<string, string>, classes: string[]) {
   if (over_ && hasInset(paragraph)) place = { ...place, low: DEEP.test(over_.textBetween(Math.min(lastLine(over_), over_.content.size), over_.content.size, "", " ")) ? 2.4 : 0 };
+  if (over_ && gridIn(paragraph.firstChild)) place = { ...place, over: depthOver(over_, look) };
   over_ = paragraph;
   const { laid, marks } = lay(paragraph, place, look);
   drawing.set(pos, { laid, ...above_ ?? { before: 0, own: 0, at: pos, item: false } });
@@ -2073,7 +2093,7 @@ function listDecorations(out: Decoration[], list: PMNode, pos: number, depth: nu
         const shown = described && label && !k ? drawn(attrs["data-label"], styleName({ file: fontOf({ bold: true }, look.body.size), size: look.body.size })) + labelSep - lead : 0;
         const own: Record<string, string> = {};
         if (shown) own.style = `text-indent:${px(shown)}`;
-        paragraphDecorations(out, child, inner, { ...outer, width: outer.width - left, indent: shown, notes, apart: parsep, item: true }, look, own, []);
+        paragraphDecorations(out, child, inner, { ...outer, width: outer.width - left, indent: shown, notes, apart: parsep, item: true, ...k ? {} : { opens: true } }, look, own, []);
         notes += notesOf(child);
         // The mark of the item stands on the baseline of its first line, under a picture in it.
         const high = k ? 0 : insetHigh(child, 0, cache.get(child)?.laid?.lines[1]?.from ?? Infinity);
@@ -2151,6 +2171,11 @@ function captionDecorations(doc: PMNode, around: Around, look: Look, room: numbe
 
 const EMPTY: LookState = { version: 0, around: null, set: DecorationSet.empty, blocks: [], shape: "", stale: false };
 const key = new PluginKey<LookState>("page-look");
+const firstParagraph = (node: PMNode | null): PMNode | null => { while (node && !node.isTextblock) node = node.firstChild; return node; };
+/** A number for each block: a list that begins with a table is drawn again whenever the block above it changes. */
+const serials = new WeakMap<PMNode, number>();
+let serial = 0;
+const serialOf = (node: PMNode) => serials.get(node) ?? (serials.set(node, ++serial), serial);
 /** What a block's drawing depends on besides its own text. */
 function blocksOf(doc: PMNode, around: Around): { list: Block[]; above: (Kind | null)[]; before: boolean[]; numbers: string[] } {
   const list: Block[] = [], above: (Kind | null)[] = [], before: boolean[] = [], numbers: string[] = [];
@@ -2161,7 +2186,7 @@ function blocksOf(doc: PMNode, around: Around): { list: Block[]; above: (Kind | 
     lifts.set(node, { skip: lift, give: lift && skipIn(node, false, giveOf) + skipIn(doc.child(i - 1), true, giveOf) });
     const tail = i ? endsShown(doc.child(i - 1)) : null;
     before.push(i > 0 && !!around.joined[i - 1] && inParagraph(above[i - 1])); above.push(last); numbers.push(number);
-    list.push({ node, around: [i ? "" : around.run ?? "", !i && around.headed ? "headed" : "", around.wide ? "wide" : "", typeof last === "object" && last ? "h" + last.heading : last, number, around.env + (around.indented ? "+" : ""), (around.joined[i] ? 1 : 0) + (before[i] ? 2 : 0), notesOf(node) ? around.notes[i] : "", numbersIn(node), lift || "", around.size ? around.size + (around.line ?? "") : "", around.face ? JSON.stringify(around.face) : "", tail ? sourceOf(S.doc.create(null, tail)) : ""].join("|") });
+    list.push({ node, around: [i ? "" : around.run ?? "", !i && around.headed ? "headed" : "", around.wide ? "wide" : "", typeof last === "object" && last ? "h" + last.heading : last, number, around.env + (around.indented ? "+" : ""), (around.joined[i] ? 1 : 0) + (before[i] ? 2 : 0), notesOf(node) ? around.notes[i] : "", numbersIn(node), lift || "", around.size ? around.size + (around.line ?? "") : "", around.face ? JSON.stringify(around.face) : "", tail ? sourceOf(S.doc.create(null, tail)) : "", i && gridIn(firstParagraph(node)?.firstChild) ? serialOf(doc.child(i - 1)) : ""].join("|") });
     last = heading ? { heading: around.single || node.attrs.level as number } : envKind(kindOf(node), around.env);
   });
   return { list, above, before, numbers };

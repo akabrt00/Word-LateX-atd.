@@ -170,7 +170,7 @@
 #lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-display:has(+.lab-line-caret){margin-bottom:-1lh!important}
 #lab-projection .lab-page.lab-pdf .ProseMirror :is(.lab-caret-before,.lab-caret-before+.ProseMirror-separator)+.lab-raw.pdf-display{margin-top:-1lh}
 #lab-projection .lab-page.lab-pdf .ProseMirror img.lab-line-caret.lab-caret-behind{margin-left:calc(100% - 6px)!important}
-#lab-projection .lab-page.lab-pdf .ProseMirror .lab-caret-before:not(.pdf-zero+*)+.ProseMirror-separator+.lab-raw.pdf-display{margin-top:-1lh!important}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-caret-before:not(.pdf-zero+*)+.ProseMirror-separator+.lab-raw.pdf-display{margin-top:calc(-1lh + var(--pdf-closer,0px))!important}
 /* A footnote with LaTeX in it shows its mark; its text is under the page. */
 #lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-foot{font-size:0;line-height:0;background:none;counter-increment:lab-fn}
 /* Behind LaTeX the page cannot read its number is not known before the next compile (page-look.ts, numberNotes). */

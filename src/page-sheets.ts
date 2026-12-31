@@ -19,7 +19,7 @@ import { bareBox, CLEARS, crash, behindNotes, gapOf, giveAt, guarded, insetHigh,
 import { carryStarts, muteAbove, pagesOf, partners, PX, settleRows, untouched, type Entry, type EntryStart, type Known, type PageSize, type Row, type Settled } from "./page-sheets-plan";
 import { comparePaper, dropShot, initMade, initShots, paperStale, paperText, redrawShots, showShot, wantPaper, type PaperText, type Shot } from "./page-made";
 import { plainText } from "./word-syntax";
-import { boxedFormula, formulaLow, heldFloat, literaturePages, lookFront, lookHints, lookLiterature } from "./page-look";
+import { boxedFormula, formulaLow, HEADING_LOW, heldFloat, literaturePages, lookFront, lookHints, lookLiterature } from "./page-look";
 import { pageZoom, uiZoom } from "./page-look";
 import { allSources, citedKeys } from "./word-sources";
 
@@ -226,8 +226,6 @@ function lowOf(node: PMNode, from: number, to: number, look: Look): number {
 /** The depth the distances of pdf-look.ts and page-look.ts already have in them: above and below a picture, a table with its
  *  caption under it and one with its caption above, with \\hline or with the rules of booktabs (measured on the samples and on the papers of the tests). */
 const LOW = { figure: [2.33, 2.33], under: [.1, 2.45], over: [0, 0], rules: [0, .3] } as const;
-/** Headings of the thesis have a strut; the first line under a figure below them stands by it (letters with a stem; others: `high`). */
-const HEADING_LOW = [5.17, 5.17, 5.17, 4.35];
 /** What is still missing above a float: the depth of the text over it, or, with LOW for a text already in it, of a heading, which pdf-look.ts has measured
  *  without letters that hang down; of the float over it what its caption reaches down. */
 const overFloat = (above: FlowRole | null, low: number, over: number, look: Look) => !above ? 0 : (above.role === "heading" ? 2.33 + (look.id === "thesis" ? 0 : low) : above.role === "formula" ? Math.min(low, 4.35) : low) - over;
@@ -996,7 +994,10 @@ function measureText(view: EditorView): boolean {
 function measureParagraph(view: EditorView, entry: PageEntry, to: number): boolean {
   const rows = flow!.rows, tops = placed!.tops, from = entry.row, pos = paragraphAt(from), node = view.state.doc.nodeAt(pos), dom = view.nodeDOM(pos);
   if (!node || !(dom instanceof HTMLElement)) return false;
-  const height = boxOf(dom), expected = tops[to - 1] + rows[to - 1].tall - tops[from];
+  // A table that begins the paragraph may stand closer to the line above than a line would: that margin is in its row, not in the box,
+  // unless the line of a caret stands before it.
+  const lead = view.nodeDOM(pos + 1), closer = lead instanceof HTMLElement && lead.classList.contains("pdf-table-in") ? Math.min(0, (parseFloat(lead.style.getPropertyValue("--pdf-closer")) || 0) - (lead.getBoundingClientRect().top - dom.getBoundingClientRect().top) / zoomOf()) : 0;
+  const height = boxOf(dom) + closer, expected = tops[to - 1] + rows[to - 1].tall - tops[from];
   if (Math.abs(height - expected) < .3) return false;
   const count = entry.starts.length, up = new Array<number>(count).fill(0), down = new Array<number>(count).fill(0), zoom = zoomOf(), was = extras.get(node), box = dom.getBoundingClientRect().top;
   if (rows[from].kind === "heading" || count === 1) (dom.querySelector(".pdf-inset") ? up : down)[0] = height - (expected - (was ? sum(was.up) + sum(was.down) : 0));

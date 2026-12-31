@@ -1310,6 +1310,60 @@ try {
       check(!blocks.querySelector(".pdf-table-in,.lab-raw table") && /\[tabulka\]/.test(blocks.textContent), "Without the look it is a protected piece as before"); button.click(); await settle(300);
     }
 
+    step = "the space over a table that begins an item";
+    {
+      // The distances between the baselines are those of the PDF (XeLaTeX, the thesis class): what stands above the item counts with its
+      // depth, and center right behind \item puts no space around itself.
+      const T = n => ["\\begin{tabular}{lr}", "\\toprule", n + " & Hodnota \\\\", "\\midrule", "A" + n + " & 1 \\\\", "\\bottomrule", "\\end{tabular}"].join("\n"), C = x => "\\begin{center}\n" + x + "\n\\end{center}";
+      const OVER = [["a line without descenders", "Konec bez tahu", "Konec bez", 25.59], ["a line with descenders", "Konec jejich gyp", "Konec jejich", 27.93], ["a table", T("Horni"), "AHorni", 32.85], ["a table in the middle", "Nad tabulkou:\n" + C(T("Horni")), "AHorni", 37.85], ["a nested list", "Vnoreny:\n\\begin{itemize}\n\\item Vnitrek gyp\n\\end{itemize}", "Vnitrek", 27.93]];
+      for (const [middle, wrap] of [["", x => x], [" in the middle", C]]) for (const [name, over, words, apart] of OVER) {
+        const main = ["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia}", "\\setdefaultlanguage{czech}", "\\usepackage{booktabs}", "\\begin{document}", "\\chapter{Uvod}", "Odstavec nad seznamem.", "", "\\begin{itemize}", "\\item Prvni polozka.", "\\item " + over, "\\item " + wrap(T("Dolni")), "\\item Zaver za tabulkou.", "\\end{itemize}", "", "Konec.", "\\end{document}", ""].join("\n");
+        await open(main); mode("word"); await until(() => page.classList.contains("lab-pdf") && [...blocks.querySelectorAll(".pdf-table-in table")].some(t => t.textContent.includes("ADolni")), "The table is drawn"); await settle(400);
+        const zoom = Number(page.style.zoom) || 1, PT = 96 / 72.27 * zoom, baseOf = said => { const walk = document.createTreeWalker(blocks, NodeFilter.SHOW_TEXT); while (walk.nextNode()) { const node = walk.currentNode, i = node.data.indexOf(said); if (i < 0) continue; const mark = document.createElement("span"), box = node.parentElement.getBoundingClientRect(); const r = document.createRange(); r.setStart(node, i); r.setEnd(node, i + said.length); const b = r.getBoundingClientRect(); return (b.top + b.bottom) / 2 / PT; } return NaN; };
+        const [above, head, last, under] = [words, "Dolni", "ADolni", "Zaver za"].map(baseOf);
+        check(near(head - above, apart, .6), "Under " + name + " the table" + middle + " stands as in the PDF: " + (head - above).toFixed(2) + " / " + apart);
+        check(near(under - last, 26.71, .6), "The item under the table" + middle + " (" + name + ") too: " + (under - last).toFixed(2));
+        check(text() === main, "Nothing is written into the file");
+      }
+    }
+    step = "writing over a table that begins a list";
+    {
+      const main = ["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia}", "\\setdefaultlanguage{czech}", "\\usepackage{booktabs}", "\\begin{document}", "\\chapter{Uvod}", "Odstavec nad seznamem", "", "\\begin{itemize}", "\\item \\begin{tabular}{lr}", "Dolni & 1 \\\\", "A & 2 \\\\", "B & 3 \\\\", "\\end{tabular}", "\\item Zaver.", "\\end{itemize}", "\\end{document}", ""].join("\n");
+      await open(main); mode("word"); await until(() => page.classList.contains("lab-pdf") && blocks.querySelector(".pdf-table-in table"), "The table is drawn"); await settle(400);
+      const PT = 96 / 72.27 * (Number(page.style.zoom) || 1), topOf = () => { const walk = document.createTreeWalker(blocks, NodeFilter.SHOW_TEXT); while (walk.nextNode()) if (walk.currentNode.data.includes("Odstavec nad")) { const r = document.createRange(); r.selectNodeContents(walk.currentNode); return (blocks.querySelector(".pdf-table-in table").getBoundingClientRect().top - r.getBoundingClientRect().top) / PT; } };
+      const before = topOf(), view = look.lookParts().map(p => p.view).find(v => v?.state.doc.textContent.includes("Odstavec nad")); let at = -1; view.state.doc.descendants((n, p) => { if (n.isText && n.text.includes("Odstavec nad")) at = p + n.nodeSize; });
+      view.dispatch(view.state.tr.insertText(" gyp", at)); await settle(500);
+      check(near(topOf() - before, 2.4, .3), "A descender written over the list moves its table at once: " + (topOf() - before).toFixed(2));
+      view.dispatch(view.state.tr.delete(at, at + 4)); await settle(500);
+      check(near(topOf(), before, .1), "And back: " + (topOf() - before).toFixed(2));
+    }
+    step = "text under a table that begins an item, over more pages";
+    {
+      const T = "\\begin{tabular}{lr}\nHorni & 1 \\\\\nStredni & 2 \\\\\nDolni & 3 \\\\\n\\end{tabular}";
+      for (const [name, item] of [["a paragraph", T + "\n\nText pod tabulkou."], ["a table in the middle and a paragraph", "\\begin{center}\n" + T + "\n\\end{center}\n\nText pod tabulkou."], ["a table in the middle and a text", "\\begin{center}\n" + T + "\n\\end{center}\nText pod tabulkou."]]) {
+        await open(["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia}", "\\setdefaultlanguage{czech}", "\\begin{document}", "\\chapter{Uvodni}", "Pod timto je tabulka, jejiz vyska na strance nesedi s vypoctem.", "", "\\begin{itemize}", "\\item Vnejsi text", "\\begin{itemize}", "\\item Vnitrni text", "\\end{itemize}", "\\begin{center}", T, "\\end{center}", "\\end{itemize}", "", ...["Prvni", "Druha", "Treti", "Ctvrta"].flatMap(n => ["\\chapter{" + n + " kapitola}", "Odstavec nad.", "", "\\begin{itemize}", "\\item Nad tabulkou.", "\\item " + item, "\\item Pod ni.", "\\end{itemize}", ""]), "\\end{document}", ""].join("\n"));
+        mode("word"); await until(() => page.classList.contains("lab-pdf") && document.querySelectorAll(".pdf-sheets>.pdf-sheet").length >= 5 && blocks.querySelectorAll(".pdf-table-in table").length >= 4, "Five pages with their tables"); await settle(900);
+        const zoom = Number(page.style.zoom) || 1, PT = 96 / 72.27 * zoom, tops = [...document.querySelectorAll(".pdf-sheets>.pdf-sheet")].map(e => e.getBoundingClientRect().top), titles = [...blocks.querySelectorAll("h1")].filter(e => /kapitola/.test(e.textContent)).map(e => e.getBoundingClientRect().bottom), off = titles.map(y => (y - Math.max(...tops.filter(t => t < y))) / PT);
+        check(off.length === 4 && off.every(v => near(v, off[0], .3)), "Under " + name + " each chapter stands at the same height of its page: " + off.map(v => v.toFixed(2)));
+      }
+    }
+    step = "a list behind a formula that begins with a table, over more pages";
+    {
+      // Such a list begins an editor of its own, whose selection stands right before the table without a click: its caret takes no place.
+      const T = "\\begin{tabular}{lr}\nHorni & 1 \\\\\nStredni & 2 \\\\\nDolni & 3 \\\\\n\\end{tabular}";
+      for (const [name, item] of [["a table", T], ["a table in the middle", "\\begin{center}\n" + T + "\n\\end{center}"], ["a table and a paragraph", T + "\n\nText pod tabulkou."]]) {
+        await open(["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia}", "\\setdefaultlanguage{czech}", "\\begin{document}", ...["Prvni", "Druha", "Treti", "Ctvrta"].flatMap(n => ["\\chapter{" + n + " kapitola}", "Odstavec nad:", "\\begin{equation}", "a=b", "\\end{equation}", "\\begin{itemize}", "\\item " + item, "\\item Pod ni.", "\\end{itemize}", ""]), "\\end{document}", ""].join("\n"));
+        mode("word"); await until(() => page.classList.contains("lab-pdf") && document.querySelectorAll(".pdf-sheets>.pdf-sheet").length >= 4 && blocks.querySelectorAll(".pdf-table-in table").length === 4, "Four pages with a table"); await settle(900);
+        const PT = 96 / 72.27 * (Number(page.style.zoom) || 1), offs = () => { const tops = [...document.querySelectorAll(".pdf-sheets>.pdf-sheet")].map(e => e.getBoundingClientRect().top); return [...blocks.querySelectorAll("h1")].filter(e => /kapitola/.test(e.textContent)).map(e => e.getBoundingClientRect().bottom).map(y => (y - Math.max(...tops.filter(t => t < y))) / PT); };
+        const off = offs();
+        check(off.length === 4 && off.every(v => near(v, off[0], .3)), "Behind a formula, " + name + ": each chapter stands at the same height of its page: " + off.map(v => v.toFixed(2)));
+        // The same with the caret elsewhere: the table does not move when the caret leaves it.
+        const boxes = () => [...blocks.querySelectorAll(".pdf-table-in table")].map(e => e.getBoundingClientRect().top / PT), before = boxes(), { TextSelection } = await import("prosemirror-state");
+        for (const { view } of look.lookParts()) if (view?.state.doc.textContent.includes("Pod ni")) { let at = -1; view.state.doc.descendants((n, p) => { if (n.isText && n.text.includes("Pod ni")) at = p + n.nodeSize; }); view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at))); }
+        await settle(400); const after = boxes();
+        check(before.length === 4 && before.every((y, i) => near(y, after[i], .3)), "And " + name + " stays where it is when the caret leaves it: " + before.map((y, i) => (after[i] - y).toFixed(2)));
+      }
+    }
     step = "writing beside a table in an item";
     {
       const T = "\\begin{tabular}{lr}\n\\toprule\nVzorek & Hodnota \\\\\n\\bottomrule\n\\end{tabular}", ONE = "\\begin{tabular}{ll}a & b\\\\c & d\\end{tabular}", MID = "\\begin{center}\n" + T.replace("Vzorek", "Kus") + "\n\\end{center}";
