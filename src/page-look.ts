@@ -1786,7 +1786,10 @@ function placeShown(paragraph: PMNode, laid: Laid | null, place: Place, look: Lo
       const low = over && DEEP.test(paragraph.textBetween(over.from, over.to, "", " ")) ? 2.4 : 0, next = paragraph.maybeChild(n + 1), split = isBlank(paragraph.maybeChild(n - 1));
       const up = touch(low, rise) + (grid.middle ? 2 * apart + (split ? PARTOPSEP : apart) : 0), under = grid.middle ? 2 * apart + (split ? PARTOPSEP : 0) + (next && !isBlank(next) ? apart : 0) : 0;
       const height = Math.max(rise, boxTop(look, "text")) + Math.max(fall, boxBottom(look, "text")) + touch(fall, high);
-      if (i >= 0) laid!.lines[i].shown = { up, height, rise: Math.max(rise, boxTop(look, "text")), under, short: true };
+      // center gives \topsep and \partopsep, a table of its own paragraph only \parsep, which is already the one of the empty line.
+      const [top, par] = apart > 4 ? [[4, 6], [2.5, 1]] : apart ? [[2.5, 1], [1, 1]] : [[0, 0], [0, 0]], own = split ? [2, 2] : [0, 0], text = next && !isBlank(next) ? par : [0, 0];
+      const give = grid.middle ? { above: split ? top.map((v, k) => v + own[k]) : top.map((v, k) => v + par[k]), under: top.map((v, k) => v + own[k] + text[k]), item: top.map((v, k) => v + own[k] + par[k]), cells: grid.box } : { cells: grid.box };
+      if (i >= 0) laid!.lines[i].shown = { up, height, rise: Math.max(rise, boxTop(look, "text")), under, short: true, give };
       out.set(at, `padding-top:${px(Math.max(0, up))};${up < 0 ? `margin-top:${px(up)};` : ""}height:${px(height + (next ? under : 0))}`);
       return;
     }

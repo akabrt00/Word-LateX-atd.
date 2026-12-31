@@ -9,6 +9,8 @@ export const PX = 96 / 72.27;
 /** One piece of the page with the height the browser really gives it. */
 export type Row = FlowItem & {
   tall: number;
+  /** A table in an item: its letters and digits, by which it is known on top of a page of the PDF. */
+  table?: string;
   /** A picture of a whole page of the PDF: it covers its sheet. */
   whole?: boolean;
   /** The sheet has no page number and no header: front pages. */

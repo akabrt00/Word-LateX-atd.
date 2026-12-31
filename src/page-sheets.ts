@@ -150,7 +150,8 @@ type Flow = { rows: Row[]; part: number[]; where: Where[]; base: number[]; notes
   /** The figures and tables that may leave their place, by their rows. */
   /** `alone`: the distance of the float itself when the floats above it are somewhere else. */
   floats: Map<number, { entry: number; free?: FloatItem["free"]; alone?: FloatItem["free"] }> };
-type Chunk = { stamp: string; nested: boolean; rows: { row: Row; where: Where; notes?: string[]; role: FlowRole; entry: number; high: number; natural: number; low: number; deep?: number; turns?: boolean; ends?: boolean; clears?: boolean; bars?: boolean; shown?: { short: boolean }; apart?: boolean }[]; entries: { text: string; sure?: string; size: string; heading: boolean; row: number; starts: number[]; places: [number, number][] }[] };
+type Give = { above?: number[]; under?: number[]; item?: number[] };
+type Chunk = { stamp: string; nested: boolean; rows: { row: Row; where: Where; notes?: string[]; role: FlowRole; entry: number; high: number; natural: number; low: number; deep?: number; turns?: boolean; ends?: boolean; clears?: boolean; bars?: boolean; shown?: { short: boolean; give?: Give }; apart?: boolean }[]; entries: { text: string; sure?: string; size: string; heading: boolean; row: number; starts: number[]; places: [number, number][] }[] };
 const chunks = new WeakMap<object, Chunk>();
 /** How much of the space above a row is of \medskip and the like, which TeX may stretch and shrink. */
 const gives = new WeakMap<Row, number>();
@@ -297,11 +298,17 @@ function chunkOf(block: { node: PMNode; lines?: Map<number, Spaced> }, single: n
         const row: Row = { kind: "line", before: apart ?? (i ? 0 : before), height: tall / PX, tall, rise: rise + up / PX, depth: line - rise, low: lowOf(node, from, end, look) * face.size / size, ...higher ? { ascent: highOf(node.textBetween(from, Math.min(end, node.content.size)), face.font, face.size) } : {}, ...inset ? { ascent: inset } : {}, first: i === begin, last: i === count - 1 || lines[i + 1]?.apart !== undefined, ...lines[i]?.hyphen ? { hyphen: true } : {} };
         // A formula on lines of its own; no page ends above it. The empty line over one that begins a text is the first of a page then.
         const shown = lines[i]?.shown, over = lines[i - 1]?.shown;
-        if (shown) Object.assign(row, { tall: cut(shown.up) + cut(shown.height), height: shown.up + shown.height, rise: shown.empty ?? shown.up + shown.rise, depth: shown.height - shown.rise, low: shown.height - shown.rise });
+        if (shown) Object.assign(row, { tall: cut(shown.up) + cut(shown.height), height: shown.up + shown.height, rise: shown.empty ?? shown.up + shown.rise, depth: shown.height - shown.rise, low: shown.height - shown.rise, ...shown.give ? { ascent: shown.rise, table: lettersOf([...shown.give.cells.querySelectorAll("td,th")].map(shownIn).join("")) } : {} });
         if (shown || over) Object.assign(row, { before: (over ? over.under : row.before) + (over && apart || 0), stretch: 3, shrink: (shown && !shown.short ? 7 : 0) + (over ? over.short ? 3 : 7 : 0), penalty: over ? 0 : 10000 });
-        if (apart !== undefined) Object.assign(row, { stretch: (row.stretch ?? 0) + (apart ? 2.5 : 0), shrink: (row.shrink ?? 0) + (apart ? 1 : 0), penalty: 0 });
+        // Around a table it is the space of a paragraph or of center, where a page may end.
+        const give = [shown?.give && (shown.give.above ?? [0, 0]), over?.give && (over.give.under ?? [0, 0])], centred = shown?.give?.above || over?.give?.under;
+        if (give[0] || give[1]) {
+          const formula = shown && !give[0] ? [3, shown.short ? 0 : 7] : over && !give[1] ? [3, over.short ? 3 : 7] : [0, 0];
+          Object.assign(row, { stretch: sum([formula[0], ...give.map(g => g?.[0] ?? 0)]), shrink: sum([formula[1], ...give.map(g => g?.[1] ?? 0)]), ...centred ? { penalty: -51 } : {} });
+        }
+        if (apart !== undefined) Object.assign(row, { stretch: (row.stretch ?? 0) + (apart ? 2.5 : 0), shrink: (row.shrink ?? 0) + (apart ? 1 : 0), penalty: centred ? -51 : 0 });
         // \displaywidowpenalty; under a heading a page may not end behind the first line of a text at all.
-        else if (i > begin && !shown && !over && lines[i + 1]?.shown && (i > begin + 1 || out.rows.length > 1)) row.penalty = (i > begin + 1 ? 0 : 150) + 50 + (lines[i - 1].hyphen ? 100 : 0);
+        else if (i > begin && !shown && !over && lines[i + 1]?.shown && (i > begin + 1 || out.rows.length > 1)) row.penalty = (i > begin + 1 ? 0 : 150) + (lines[i + 1].shown!.give ? 150 : 50) + (lines[i - 1].hyphen ? 100 : 0);
         else if (i > begin + 1 && !shown && !over && lines[i - 2]?.shown) row.penalty = 150 + (i === count - 1 ? 150 : 0) + (lines[i - 1].hyphen ? 100 : 0);
         // A line that begins inside an atom: behind which of its cuts.
         let inside = -1;
@@ -466,7 +473,8 @@ function build(look: Look): Flow | null {
             const { stretch, shrink, penalty } = inner ? part.env === "Citát" && !part.indented ? { stretch: 2.5, shrink: 1, penalty: 0 } : { stretch: template === "thesis" ? 1 : 0, shrink: 0, penalty: 0 } : glueOf(role, above, template);
             // Without a blank line in the source a list has no \partopsep, so 2 pt less to give.
             if (part.run && !b && !front) { row.stretch = 5.2; row.shrink = 1; row.penalty = -300; }
-            else if (i && chunk.rows[i - 1].shown && role.role === "item") Object.assign(row, chunk.rows[i - 1].shown!.short ? { stretch: 6, shrink: 4 } : { stretch: 5.5, shrink: 8 }, { penalty });
+            else if (i && chunk.rows[i - 1].shown?.give?.item && role.role === "item") { const [stretch, shrink] = chunk.rows[i - 1].shown!.give!.item!; Object.assign(row, { stretch, shrink, penalty }); }
+            else if (i && chunk.rows[i - 1].shown && !chunk.rows[i - 1].shown!.give && role.role === "item") Object.assign(row, chunk.rows[i - 1].shown!.short ? { stretch: 6, shrink: 4 } : { stretch: 5.5, shrink: 8 }, { penalty });
             else { row.stretch = stretch; row.shrink = shrink === 8 && (b || i ? r.natural : gap) < (template === "thesis" ? 11.5 : 17.5) ? 6 : shrink; row.penalty = penalty; }
             // \medskip and the like in the text give more; \vspace{…} does not.
             const give = b || i ? gives.get(row) : giveAt(index);
@@ -1292,6 +1300,15 @@ function tailAbove({ entries, rows }: Flow, entry: number, page: PaperText[numbe
   const over = entries[entry - 1], n = (over?.starts.length ?? 1) - 1, row = over && rows[over.row + n], y = page.lines.map(l => l.y * 72.27 / 72 - look.page.top).find(y => y > 0) ?? 0;
   return n && row.penalty === -51 && !row.tall && !rows[entries[entry].row].forced && y > 30 && y < 60 ? n : 0;
 }
+const lettersOf = (text: string) => text.normalize("NFC").replace(/[^\p{L}\d]/gu, "").toLowerCase();
+/** A table in an item has no text of its own in the entries: when the page begins with one that stands right above the start found, the page begins there. */
+function tableAbove<T extends { entry: number; line: number }>({ entries, rows, entryOf }: Flow, start: T, own: string, page: PaperText[number], look: Look): T {
+  const first = lettersOf(page.lines.find(l => l.y * 72.27 / 72 > look.page.top)?.text ?? ""), row = entries[start.entry].row + start.line;
+  // The line is that of the start itself, whatever stands in the table.
+  if (lettersOf(own).startsWith(first)) return start;
+  for (let up = row - 1; up >= 0 && rows[up].table !== undefined; up--) if (rows[up].table!.includes(first)) return { ...start, entry: entryOf[up], line: up - entries[entryOf[up]].row };
+  return start;
+}
 /** Finds the pages of the PDF in the text; the text may change meanwhile, what still holds is decided when the answer comes. */
 async function compare() {
   const ticket = ++compareTicket, text = paperText(), look = pageLookNow();
@@ -1317,7 +1334,7 @@ async function compare() {
     // A page that begins deep in a card that cannot be divided (a locked paragraph) begins under it here.
     const under = e.starts.length < 2 && !places.length && e.text && s.offset > e.text.length / 2 && s.block + 1 < then.entries.length;
     const first = under ? s.block + 1 : s.block, tail = line && !under ? 0 : tailAbove(then, first, text[s.page - 1], look);
-    return tail ? { page: s.page, entry: first - 1, line: tail } : { page: s.page, entry: under ? s.block + 1 : line ? s.block : openedBy(then, s.block, text[s.page - 1], look), line };
+    return tail ? { page: s.page, entry: first - 1, line: tail } : tableAbove(then, { page: s.page, entry: under ? s.block + 1 : line ? s.block : openedBy(then, s.block, text[s.page - 1], look), line }, e.text.slice(s.offset), text[s.page - 1], look);
   });
   knownIn = then.entries;
   floated = (match.floats ?? []).map(f => ({ entry: f.block, page: f.page, slot: f.slot, later: f.later, name: names.get(f.block) }));

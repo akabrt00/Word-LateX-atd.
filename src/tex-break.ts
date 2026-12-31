@@ -58,7 +58,9 @@ export type BreakOptions = {
  *  inside = the line ends inside the atom that stands right before `to`, at breaks[inside] of it; the rest of it opens the next line. */
 export type Line = { from: number; to: number; hyphen: boolean; spacing: number; glue?: number; repeat?: boolean; inside?: number;
   /** The line is a formula on lines of its own: the space above it, its box, and the space TeX leaves under it, pt (page-look.ts). */
-  shown?: { up: number; height: number; rise: number; under: number; short: boolean; whole?: boolean; empty?: number };
+  shown?: { up: number; height: number; rise: number; under: number; short: boolean; whole?: boolean; empty?: number;
+    /** A table: stretch and shrink of the space above it, under it, and above the item behind it. Without them the space is that of the paragraphs. */
+    give?: { above?: number[]; under?: number[]; item?: number[]; cells: HTMLElement } };
   /** A new paragraph of an item begins here: the space above it, pt. */
   apart?: number };
 

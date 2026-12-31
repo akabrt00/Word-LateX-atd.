@@ -1465,6 +1465,49 @@ try {
     check(near(pt(dots.width), 15.667, .05), "\\dots are three dots as far apart as in the PDF: " + pt(dots.width)); check(near(pt(typed.width), 15.667, .05), "and so are typed ones: " + pt(typed.width));
     check(sourceView.state.doc.toString() === paper, "The source is as it was"); inPlace(step); thesis = was;
   };
+  // What TeX itself puts there (\showlists): stretch, shrink and penalty of the space above every line of such a list.
+  step = "what the spaces around a table in an item may give";
+  {
+    const was = thesis; thesis = false; const T = "\\begin{tabular}{l}a\\\\b\\end{tabular}\n", C = "\\begin{center}\n" + T + "\\end{center}\n";
+    await open("\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\nText nad.\n\n\\begin{itemize}\n\\item Volna:\n\n" + T + "\nPod volnou.\n\\item Stred:\n" + C + "\\item Treti:\n\n" + C + "\nKonec.\n\\item Ctvrty:\n" + C + "hned dal.\n\\item Paty:\n\\begin{itemize}\n\\item Vnitrni:\n" + C + "dal.\n\\end{itemize}\n\\end{itemize}\n\\end{document}\n", "tul-semester");
+    await until(() => now()?.flow.rows.length > 14 && blocks.querySelectorAll(".pdf-table-in table").length === 5, "The tables are drawn"); await settle(400);
+    const rows = now().flow.rows.slice(-14).map(r => [r.stretch, r.shrink, r.penalty]);
+    [["Volna, a table", [2.5, 1, 0]], ["Pod volnou", [2.5, 1, 0]], ["Stred", [5, 2, -51]], ["Stred, a table", [6.5, 7, -51]], ["Treti", [6.5, 7, -51]], ["Treti, a table", [8.5, 9, -51]], ["Konec", [8.5, 9, -51]], ["Ctvrty", [5, 2, -51]], ["Ctvrty, a table", [6.5, 7, -51]], ["hned dal", [6.5, 7, -51]], ["Paty", [5, 2, -51]], null, ["Vnitrni, a table", [3.5, 2, -51]], ["dal", [3.5, 2, -51]]]
+      .forEach((want, i) => want && check(want[1].every((v, k) => near(rows[i][k] ?? 0, v, .01)), want[0] + ": " + rows[i] + ", in TeX " + want[1]));
+    thesis = was;
+  }
+  // A box higher than \topskip has its upper edge where the text of the page begins, whatever its baseline is.
+  step = "a table in an item that begins a page";
+  {
+    const was = thesis; thesis = false; const T = "\\begin{tabular}{l}" + "a\\\\".repeat(9) + "b\\end{tabular}\n";
+    for (const [name, table] of [["free", T], ["in center", "\\begin{center}\n" + T + "\\end{center}\n"]]) {
+      await open("\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\nText nad.\n\n\\vspace{480pt}\n\nText pod mezerou.\n\n\\begin{itemize}\n\\item Volna:\n\n" + table + "\nPod tabulkou.\n\\end{itemize}\n\\end{document}\n", "tul-semester");
+      await until(() => blocks.querySelector(".pdf-table-in table") && papers().length > 1, "The table is drawn on the second page"); await settle(400);
+      const grid = blocks.querySelector(".pdf-table-in table"), sheet = papers()[1].getBoundingClientRect(), top = (grid.getBoundingClientRect().top - sheet.top) / zoom() / PX;
+      check(paperOf(grid) === 1 && paperOf(para("Text pod").dom) === 0, name + ": the page ends above it: " + [paperOf(para("Text pod").dom), paperOf(grid)]);
+      check(near(top, look.pageLookNow().page.top, .4), name + ": its upper edge is that of the text: " + top.toFixed(2) + ", " + look.pageLookNow().page.top);
+    }
+    thesis = was;
+  }
+  // The PDF begins a page with the table although it had room above: the first text the page knows stands under it.
+  step = "a page of the PDF that begins with a table in an item";
+  {
+    const was = thesis; thesis = false; const T = "\\begin{tabular}{ll}Vzorek & Tvrdost\\\\Ocel & 12\\\\Bronz & 7\\end{tabular}\n", C = "\\begin{center}\n" + T + "\\end{center}\n";
+    for (const [name, table, under] of [["the text of the item under it", "\n" + T + "\n", "Pod tabulkou stoji text."], ["the text right behind center", C, "Pod tabulkou stoji text."], ["the next item under it", C + "\\item ", "Zaver pro vzorek."]]) {
+      binary = { "build/main.pdf": pdfOf([[["Text nad seznamem prace.", 150], ["Polozka uvadi tabulku:", 180], ["1", 800]], [["Vzorek Tvrdost", 150], ["Ocel 12", 165], ["Bronz 7", 180], [under, 200], ["Posledni odstavec cele prace.", 225], ["2", 800]]]) };
+      await open("\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\nText nad seznamem prace.\n\n\\begin{itemize}\n\\item Polozka uvadi tabulku:\n" + table + under + "\n\\end{itemize}\n\nPosledni odstavec cele prace.\n\\end{document}\n", "tul-semester");
+      await until(() => now()?.known.length > 1 && blocks.querySelector(".pdf-table-in table"), "The PDF is read"); await settle(400);
+      const grid = blocks.querySelector(".pdf-table-in table"), at = [para("Text nad").dom, grid, para("Posledni").dom].map(paperOf);
+      check(papers().length === 2 && String(at) === "0,1,1", name + ": the table opens the second page: " + [papers().length, ...at]);
+      check(near((grid.getBoundingClientRect().top - papers()[1].getBoundingClientRect().top) / zoom() / PX, look.pageLookNow().page.top, .4), name + ": at its upper edge");
+    }
+    // An item that says the same as a cell of the table above it opens the page itself.
+    binary = { "build/main.pdf": pdfOf([[["Text nad seznamem prace.", 150], ["Polozka uvadi tabulku:", 180], ["Vzorek Tvrdost", 200], ["Ocel 12", 215], ["Bronz 7", 230], ["1", 800]], [["Bronz", 150], ["Posledni odstavec cele prace.", 180], ["2", 800]]]) };
+    await open("\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\nText nad seznamem prace.\n\n\\begin{itemize}\n\\item Polozka uvadi tabulku:\n" + C + "\\item Bronz\n\\end{itemize}\n\nPosledni odstavec cele prace.\n\\end{document}\n", "tul-semester");
+    await until(() => now()?.known.length > 1 && blocks.querySelector(".pdf-table-in table"), "The PDF is read"); await settle(400);
+    const at = [blocks.querySelector(".pdf-table-in table"), para("Bronz").dom, para("Posledni").dom].map(paperOf); check(String(at) === "0,1,1", "The table stays above the item with the same word: " + at);
+    binary = {}; thesis = was;
+  }
   await floatDistances();
   await floatsInItems();
   await freeTables();
