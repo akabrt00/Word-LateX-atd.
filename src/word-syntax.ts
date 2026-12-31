@@ -267,7 +267,7 @@ export const NEWLINE="\\newline";
 /** WORD-WYSIWYG-001: the pieces of an item that stand between its lines: the blank line before its next paragraph, and a formula on lines of
  *  its own. The line ends beside a formula are no part of it (encodeInline writes them), so no letter or space typed there gets lost in it. */
 export const BLANK_LINE="\n\n";
-const DISPLAY=/^(?:\\\[[^]*\\\]|\$\$[^]*\$\$|\\begin\{(displaymath|(?:equation|align|gather|figure|table)\*?)\}[^]*\\end\{\1\})$/u;
+const DISPLAY=/^(?:\\\[[^]*\\\]|\$\$[^]*\$\$|\\begin\{(displaymath|(?:equation|align|gather|figure|table)\*?)\}[^]*\\end\{\1\}|\\begin\{center\}\s*(?:\\[A-Za-z]+\s*)?\\begin\{(tabular[*x]?)\}[^]*\\end\{\2\}\s*\\end\{center\})$/u;
 export const isDisplayed=(source:string)=>DISPLAY.test(source);
 
 /** LaTeX command per mark, in canonical nesting order (outermost first). */

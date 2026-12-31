@@ -153,6 +153,10 @@
 #lab-projection .lab-page.lab-pdf .pdf-live-num[data-live]::before{content:" " attr(data-live)}
 #lab-projection .lab-page.lab-pdf .ProseMirror .pdf-figure-in>img.lab-fig-img{display:block;position:relative;left:var(--pdf-aside,0px);width:var(--pdf-w);height:var(--pdf-h);max-width:none;margin:0 auto var(--pdf-cap);border:0;image-orientation:none}
 #lab-projection .lab-page.lab-pdf .ProseMirror .pdf-figure-in>[hidden]{display:none}
+/* A table in an item: as every other, only to look at. */
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-table-in{white-space:normal;text-indent:0;margin-right:0}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-table-in .lab-table{pointer-events:none}
+#lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-table-left .lab-table{margin-left:0}
 /* A picture in a line of an item. */
 #lab-projection .lab-page.lab-pdf .ProseMirror .lab-raw.pdf-inset{display:inline-block;border-radius:0;vertical-align:baseline;overflow:hidden;padding:0;background:none;text-indent:0}
 #lab-projection .lab-page.lab-pdf .ProseMirror .pdf-inset>img.lab-fig-img{display:block;width:100%;height:100%;max-width:none;margin:0;border:0;image-orientation:none}
@@ -210,6 +214,9 @@
 #lab-projection .lab-page.lab-pdf .lab-cap-rich .pdf-caption.pdf-one{text-align:center}
 #lab-projection .lab-page.lab-pdf .lab-object.pdf-below{display:flex;flex-direction:column}
 #lab-projection .lab-page.lab-pdf .lab-object.pdf-below>.lab-cap{order:2}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-cap-over{display:flex;flex-direction:column}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-cap-over>.lab-cap{order:-1}
+#lab-projection .lab-page.lab-pdf .lab-object.pdf-cap-over>:is(img.lab-fig-img,.lab-fig-parts){margin-top:var(--pdf-under-cap,0)}
 #lab-projection .lab-page.lab-pdf .lab-table{margin:0 auto;font-size:inherit;line-height:inherit}
 #lab-projection .lab-page.lab-pdf .lab-cap+.lab-foreign-table{margin-top:calc((var(--pdf-under-cap,0px) + var(--pdf-low,0px)) / var(--pdf-scale,1))}
 #lab-projection .lab-page.lab-pdf .lab-table :is(td,th){position:relative;box-sizing:content-box;min-width:0;border:solid currentcolor;border-width:0 var(--pdf-rule);--pdf-r1:var(--pdf-rule);background:none;font-weight:normal;white-space:pre;vertical-align:baseline}
@@ -219,6 +226,7 @@
 #lab-projection .lab-page.lab-pdf .lab-table:not(.lab-foreign-table) tr:last-child>*{--pdf-r2:var(--pdf-rule)}
 #lab-projection .lab-page.lab-pdf .lab-foreign-table :is(td,th){border:0 solid currentcolor;--pdf-r1:0px}
 #lab-projection .lab-page.lab-pdf .pdf-bare .lab-foreign-table{margin-left:calc(var(--pdf-bare) / var(--pdf-scale,1))}
+#lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-multirow{position:relative}
 #lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-top{--pdf-r1:var(--pdf-rule)}
 #lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-bottom{--pdf-r2:var(--pdf-rule)}
 #lab-projection .lab-page.lab-pdf .lab-foreign-table .pdf-left{border-left-width:var(--pdf-rule)}

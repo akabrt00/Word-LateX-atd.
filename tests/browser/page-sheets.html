@@ -190,7 +190,7 @@ try {
       document.querySelector("#wi-cancel")?.click();
     }
     $("rb-tab-home").click();
-    await caretIn(); await key("a", 2); await settle(100); check(/ne celá práce/.test($("lab-projection-note").textContent), "Ctrl+A says that it took one text only: " + $("lab-projection-note").textContent);
+    await caretIn(); await key("a", 2); await settle(100); check(/Vybrán je jen text.*Ctrl\+A ještě jednou/.test($("lab-projection-note").textContent), "Ctrl+A says that it took one text only: " + $("lab-projection-note").textContent);
 
     step = "display: editors of captions";
     { let listening = 0; const add = document.addEventListener, remove = document.removeEventListener;
@@ -785,6 +785,22 @@ try {
     check(card().dataset.pdfNote === "Tato část je z posledního PDF, text je novější. Obnoví se po ▶ Kompilovat." && getComputedStyle(card(), "::after").position === "absolute", "Something was typed: a quiet note in the margin: " + card().dataset.pdfNote);
     await key("z", 2); await settle(300);
     check(text() === paper, "The source did not change");
+  }
+
+  step = "a drawing in a figure that stays in its place";
+  {
+    binary = {};
+    const figure = place => "\\begin{figure}" + place + "\n\\centering\n\\begin{tikzpicture}\\draw (0,0) rectangle (5,2);\\node at (2.5,1) {Schema};\\end{tikzpicture}\n\\caption{Kresba zapojeni}\n\\end{figure}";
+    const paper = place => MAIN.replace("\\section{Rovnice}", () => "Radek nad kresbou zapojeni.\n\n" + figure(place) + "\n\nRadek pod kresbou zapojeni.\n\n\\section{Rovnice}"), card = () => look.lookParts().find(p => p.card?.textContent.includes("Kresba zapojeni")).card;
+    const drawn = () => pdfOf(pagesLike(0).pages.map(lines => { const at = lines.findIndex(l => l[0].startsWith("Radek nad kresbou")), y = lines[at]?.[1]; return at < 0 ? lines : [...lines.slice(0, at + 1), ["Schema", y + 50], ["Obrazek 1.7: Kresba zapojeni", y + 100], ...lines.slice(at + 1).filter(l => !/^(?:Schema|Obr)/.test(l[0])).map(([t, own, ...more]) => [t, own + 130, ...more])]; }));
+    for (const [place, strip] of [["[H]", true], ["[ht]", false]]) {
+      await open(paper(place)); await until(() => now()?.placed.sheets.length > 6, "The paper is drawn"); await settle(400);
+      check(!card().classList.contains("pdf-pictured"), "Before a compile it is the grey box: " + place);
+      compiled = drawn(); await compileNow(); await until(() => now()?.known.length > 3, "The PDF is read"); await settle(500);
+      check(!!card().querySelector(".pdf-shot") === strip && card().classList.contains("pdf-block") === strip, (strip ? "It is a strip of the PDF: " : "What floats can be anywhere, so it stays the grey box: ") + place + " " + card().className);
+      if (strip) { const above = para("Radek nad kresbou").dom.getBoundingClientRect(), under = para("Radek pod kresbou").dom.getBoundingClientRect(), pdf = pagesLike(0).pages.flat(), y = t => pdf.find(l => l[0].startsWith(t))[1]; check((under.top - above.top) / zoom() / PX > 130, "The text under it is as far as in the PDF: " + ((under.top - above.top) / zoom() / PX).toFixed(1)); inPlace("a drawing in its place"); }
+      check(text() === paper(place), "The source did not change");
+    }
   }
 
   step = "\\medskip and \\bigskip give at the end of a page";

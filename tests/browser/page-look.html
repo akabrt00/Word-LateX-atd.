@@ -1243,6 +1243,96 @@ try {
       check(![...blocks.querySelectorAll("button")].some(b => b.textContent === "Otevřít text práce"), "No way to a text that is not there"); check(text() === source, "Nothing is written into it");
     }
 
+    step = "letters and spaces of tables";
+    {
+      const float = (inner, before = "", env = "tabular", width = "", spec = "lr") => ["\\begin{table}[H]", "\\centering", "\\caption{Hodnoty}", before + "\\begin{" + env + "}" + width + "{" + spec + "}", inner, "\\end{" + env + "}", "\\end{table}", ""].join("\n");
+      const near = (a, b, d = .3) => Math.abs(a - b) <= d, PLAIN = "A & 1 \\\\\nB & 2 \\\\\nC & 3 \\\\";
+      const all = {
+        plain: float(PLAIN), small: float(PLAIN, "\\small\n"), footnotesize: float(PLAIN, "\\footnotesize\n"), scriptsize: float(PLAIN, "\\scriptsize\n"), comment: float(PLAIN, "% \\small\n"), closed: float(PLAIN, "{\\small Měřeno při 20 °C}\n\n"),
+        spaced: float("A & 1 \\\\[6pt]\nB & 2 \\\\\n\\addlinespace\nC & 3 \\\\\n\\addlinespace[8pt]\nD & 4 \\\\"),
+        ruled: float("\\toprule\nA & 1 \\\\\n\\midrule\n\\addlinespace[8pt]\nB & 2 \\\\\n\\addlinespace[8pt]\n\\bottomrule"), ruled0: float("\\toprule\nA & 1 \\\\\n\\midrule\nB & 2 \\\\\n\\bottomrule"),
+        star: float(PLAIN.replace(/ & /gu, " & x & "), "", "tabular*", "{\\textwidth}", "@{\\extracolsep{\\fill}}lcr"), multi: float("\\multirow{3}{*}{Skupina} & 1 \\\\\n & 2 \\\\\n & 3 \\\\"),
+      };
+      await open(["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia}", "\\setdefaultlanguage{czech}", "\\usepackage{booktabs,multirow}", "\\begin{document}", "\\chapter{Úvod}", "První odstavec, který je tak dlouhý, že se na jeden řádek stránky určitě nevejde, takže jeho šířka je šířka textu celé práce.", "", ...Object.values(all), "Poslední odstavec.", "\\end{document}", ""].join("\n"));
+      mode("word"); await until(() => page.classList.contains("lab-pdf") && blocks.querySelectorAll(".lab-foreign-table").length === Object.keys(all).length, "Every table is there"); await settle(400);
+      const zoom = Number(page.style.zoom) || 1, t = Object.fromEntries(Object.keys(all).map((name, i) => { const grid = blocks.querySelectorAll(".lab-foreign-table")[i]; return [name, grid && { grid, rows: [...grid.querySelectorAll("tr")].map(r => r.getBoundingClientRect().height / zoom * 72.27 / 96), size: parseFloat(getComputedStyle(grid.querySelector("td")).fontSize) * 72.27 / 96 }]; }));
+      const boxOf = e => { const range = document.createRange(); range.selectNodeContents(e); return range.getBoundingClientRect(); };
+      check(t.plain.rows.length === 3 && t.plain.rows.every(h => near(h, 14.5)), "A row is a line of the text: " + t.plain.rows);
+      for (const [name, size, line] of [["small", 10.95, 13.6], ["footnotesize", 10, 12], ["scriptsize", 8, 9.5]]) check(near(t[name].size, size, .05) && t[name].rows.every(h => near(h, line)), "\\" + name + " before the table: " + t[name].size + " / " + t[name].rows);
+      check(near(t.comment.size, t.plain.size, .01), "Not from a comment: " + t.comment.size);
+      check(near(t.closed.size, t.plain.size, .01), "Not from a group that has ended: " + t.closed.size);
+      check([20.5, 20.4, 22.5, 14.5].every((h, i) => near(t.spaced.rows[i], h)), "\\\\[6pt] and \\addlinespace keep their space: " + t.spaced.rows);
+      check(near(t.ruled.rows[1] - t.ruled0.rows[1], 16) && near(t.ruled.rows[0], t.ruled0.rows[0]), "also beside a rule: " + t.ruled.rows + " / " + t.ruled0.rows);
+      const wide = t.star.grid.getBoundingClientRect(), room = (await import("/src/page-look.ts")).pageLookNow().page.textWidth * 96 / 72.27 * zoom, letters = boxOf(t.star.grid.querySelector("td:nth-child(2)"));
+      check(near(wide.width, room, .5), "tabular* is as wide as it says: " + wide.width + " / " + room);
+      check(near((letters.left + letters.right) / 2, (wide.left + wide.right) / 2, 6 * zoom), "and \\fill puts its columns apart evenly: " + letters.left + " in " + wide.left + "–" + wide.right);
+      const own = boxOf(t.multi.grid.querySelector("td")), whole = t.multi.grid.getBoundingClientRect();
+      check(t.multi.grid.textContent.includes("Skupina") && near((own.top + own.bottom) / 2, (whole.top + whole.bottom) / 2, 2 * zoom), "\\multirow stands in the middle of its rows: " + own.top + "–" + own.bottom + " in " + whole.top + "–" + whole.bottom);
+      check(t.multi.rows.every(h => near(h, 14.5)), "and changes no row: " + t.multi.rows);
+      button.click(); await settle(400);
+      check(!blocks.querySelector(".lab-foreign-table [class*=pdf-],.lab-foreign-table[class*=pdf-],.lab-foreign-table [style]"), "Without the look nothing of it is left"); button.click(); await settle(400);
+    }
+
+    step = "a caption above its picture";
+    {
+      const canvas = document.createElement("canvas"); canvas.width = canvas.height = 200; canvas.getContext("2d").fillRect(0, 0, 200, 200);
+      const old = picture; picture = [...new Uint8Array(await new Promise(done => canvas.toBlob(async b => done(await b.arrayBuffer()))))];
+      const figure = (...inner) => ["\\begin{figure}[H]", "\\centering", ...inner, "\\end{figure}", ""].join("\n"), PIC = "\\includegraphics[width=4cm]{obr.png}";
+      await open(["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia}", "\\setdefaultlanguage{czech}", "\\usepackage{graphicx,float}", "\\begin{document}", "\\chapter{Úvod}", "První odstavec.", "", figure("\\caption{Nahoře}", PIC), figure(PIC, "\\caption{Dole}"), "Poslední odstavec.", "\\end{document}", ""].join("\n"));
+      mode("word"); await until(() => page.classList.contains("lab-pdf") && [...blocks.querySelectorAll("img.lab-fig-img")].filter(i => i.naturalWidth && i.getBoundingClientRect().height > 20).length === 2, "Both pictures are there"); await settle(400);
+      const cards = [...blocks.querySelectorAll(".lab-object")].filter(c => c.querySelector("img.lab-fig-img")), of = c => { const cap = c.querySelector(".lab-cap").getBoundingClientRect(), img = c.querySelector("img.lab-fig-img").getBoundingClientRect(); return { cap, img, said: "caption " + cap.top + "–" + cap.bottom + ", picture " + img.top + "–" + img.bottom }; };
+      const [over, under] = cards.map(of);
+      check(over.cap.bottom <= over.img.top + 4 && over.img.top - over.cap.bottom < 12, "The one written above stands above: " + over.said);
+      check(under.cap.top >= under.img.bottom - 1, "The one written under stands under: " + under.said);
+      check(Math.abs((over.img.left + over.img.right) / 2 - (under.img.left + under.img.right) / 2) < 2 && Math.abs(over.img.width - under.img.width) < 1, "and the picture is in the same place and as large");
+      button.click(); await settle(400);
+      check(!blocks.querySelector("[style*='--pdf-under-cap']"), "Without the look nothing of it is left"); button.click(); await settle(400); picture = old;
+    }
+
+    step = "a table in an item";
+    {
+      const T = ["\\begin{tabular}{lrl}", "\\toprule", "Vzorek & Hodnota & Materiál \\\\", "\\midrule", "A & 1 & ocel \\\\", "B & 2 & hliník \\\\", "\\bottomrule", "\\end{tabular}"].join("\n");
+      const main = ["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia}", "\\setdefaultlanguage{czech}", "\\usepackage{booktabs}", "\\begin{document}", "\\chapter{Úvod}", "První odstavec.", "", "\\begin{itemize}", "\\item Volná tabulka:", "", T, "", "Text pod ní.", "\\item Na střed:", "\\begin{center}", "\\footnotesize", T, "\\end{center}", "\\item Poslední položka.", "\\end{itemize}", "", "Závěr.", "\\end{document}", ""].join("\n");
+      await open(main); mode("word"); await until(() => page.classList.contains("lab-pdf") && blocks.querySelectorAll(".pdf-table-in table").length === 2, "Both tables are drawn"); await settle(400);
+      const zoom = Number(page.style.zoom) || 1, PT = 96 / 72.27 * zoom, box = e => e.getBoundingClientRect(), [free, mid] = blocks.querySelectorAll(".pdf-table-in table"), line = words => { const walk = document.createTreeWalker(blocks, NodeFilter.SHOW_TEXT); while (walk.nextNode()) { const i = walk.currentNode.data.indexOf(words); if (i >= 0) { const r = document.createRange(); r.setStart(walk.currentNode, i); r.setEnd(walk.currentNode, i + words.length); return box(r); } } };
+      const said = t => [...t.rows].map(r => (box(r).height / PT).toFixed(1)).join();
+      check(free.rows.length === 3 && [...free.rows].map(r => [...r.cells].map(c => c.textContent).join("|")).join("/") === "Vzorek|Hodnota|Materiál/A|1|ocel/B|2|hliník", "with all of its cells: " + free.textContent);
+      check([20.9, 18.4, 17.5].every((h, i) => near(box(free.rows[i]).height / PT, h, .3)) && [18.3, 15.9, 14.9].every((h, i) => near(box(mid.rows[i]).height / PT, h, .3)), "Its rows are those of the PDF, with the spaces beside the rules: " + said(free) + " and " + said(mid));
+      check(line("Volná tabulka").bottom < box(free).top + 2 && box(free).bottom < line("Text pod").top + 4 && box(free).bottom > line("Text pod").top - 12 * PT, "It stands between its texts: " + [line("Volná tabulka").bottom, box(free).top, box(free).bottom, line("Text pod").top].map(Math.round));
+      check(near(box(free).left, line("Volná").left, 2), "It begins where the text of the item does: " + box(free).left + " / " + line("Volná").left);
+      check(line("Na střed").bottom < box(mid).top && box(mid).bottom < line("Poslední").top && box(mid).left > line("Na střed").left + 60 * PT, "The other one is in the middle");
+      check(![...blocks.querySelectorAll(".pdf-table-in [contenteditable=true],.pdf-table-in [contenteditable=plaintext-only],.pdf-table-in button,.pdf-table-in [tabindex]")].length, "They are only shown");
+      free.scrollIntoView({ block: "center" }); await settle(200);
+      const under = line("Text pod"); await click(under.right - 1, (under.top + under.bottom) / 2); await key("End"); await key("x"); await settle(300);
+      check(text() === main.replace("Text pod ní.", "Text pod ní.x") || text() === main.replace("Text pod", "Text podx"), "The text under it can be written in, and nothing else changes: " + JSON.stringify(text().slice(text().indexOf("Volná"), text().indexOf("Závěr"))));
+      await key("z", 2); await settle(300); check(text() === main, "Ctrl+Z gives it back");
+      button.click(); await settle(400);
+      check(!blocks.querySelector(".pdf-table-in,.lab-raw table") && /\[tabulka\]/.test(blocks.textContent), "Without the look it is a protected piece as before"); button.click(); await settle(300);
+    }
+
+    step = "Ctrl+A twice";
+    {
+      const PARTS = ["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia}", "\\setdefaultlanguage{czech}", "\\usepackage{booktabs}", "\\begin{document}", "\\chapter{Úvod}", "První odstavec práce.", "", "\\begin{table}[H]", "\\caption{Hodnoty}", "\\begin{tabular}{lr}", "\\toprule", "Vzorek & 15 \\\\", "\\bottomrule", "\\end{tabular}", "\\end{table}", "", "Poslední odstavec práce.", "\\end{document}", ""].join("\n");
+      await open(PARTS); mode("word"); await settle(900);
+      const said = () => $("lab-projection-note").parentElement.textContent + document.querySelector("#lab-note,#lab-word-note")?.textContent, picked = () => getSelection().toString().replace(/\u00ad/gu, "");
+      para("První odstavec").view.focus(); await key("a", 2);
+      check(picked().includes("První odstavec") && !picked().includes("Poslední"), "The first one takes the text of one place: " + picked());
+      check(document.body.textContent.includes("Ctrl+A ještě jednou"), "and says how to take the whole paper");
+      await key("a", 2);
+      check(blocks.dataset.pageSelect === "" && picked().includes("Úvod") && picked().includes("Vzorek") && picked().includes("Poslední odstavec"), "The second one takes the whole paper: " + picked());
+      const data = new DataTransfer(); blocks.querySelector(".ProseMirror").dispatchEvent(new ClipboardEvent("copy", { clipboardData: data, bubbles: true, cancelable: true }));
+      check(/První odstavec práce\.[^]*Vzorek[^]*Poslední odstavec práce\./u.test(data.getData("text/plain")), "It can be copied: " + data.getData("text/plain"));
+      await key("x"); await key("Backspace"); await key("Delete");
+      check(text() === PARTS, "No key overwrites or deletes the whole paper");
+      await key("ArrowRight"); await settle(60);
+      check(blocks.dataset.pageSelect === undefined && getSelection().isCollapsed, "An arrow ends it");
+      para("Poslední odstavec").view.focus(); await key("End", 2); await key("y"); await settle(400);
+      check(text().includes("Poslední odstavec práce.y"), "and the text can be written again");
+      const only = PARTS.replace(/\\begin\{table\}[^]*\\end\{table\}\n\n/u, ""); await open(only); mode("word"); await settle(900);
+      para("První odstavec").view.focus(); await key("a", 2); await key("a", 2);
+      check(blocks.dataset.pageSelect === undefined && picked().includes("Poslední"), "A paper of one text is taken whole at once and stays open for writing");
+    }
+
     step = "why there is no look";
     // The first font this paper needs and the ones before did not.
     const say = $("lab-projection-note"), real = commands.lab_tex_font, quiet = console.error;

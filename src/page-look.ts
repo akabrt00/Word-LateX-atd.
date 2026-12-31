@@ -37,7 +37,7 @@ import { pictureCandidates } from "./thesis-check";
 import { codeAt, codeVersion, uprightQuotes } from "./tex-code";
 import type { Cite } from "./word-cite";
 import { longParts, PART_END, scaleOf, type LongTable } from "./page-tables";
-import { mathRows, type ForeignFigure, type ForeignTable } from "./word-foreign";
+import { decodeForeign, mathRows, type ForeignFigure, type ForeignTable } from "./word-foreign";
 import type { BibEntry } from "./word-bib";
 
 /** CSS px in one TeX point. */
@@ -315,11 +315,18 @@ function rulesOf(look: Look): string {
   out.push(rule(`${p}${text} :is(ol>li,li.lab-labelled)::before`, fontRule({}, body.size)), rule(`${p}${text} li.pdf-described::before`, fontRule({ bold: true }, body.size)));
   out.push(rule(`${p}.lab-cap-figure`, `margin-top:${px(look.captions.figure - baselineIn(look.captions.size, look.captions.line))}`));
   out.push(rule(`${p}:is(.lab-table+.lab-cap-table,.pdf-below>.lab-cap-table)`, `margin-top:${px(look.captions.table - baselineIn(look.captions.size, look.captions.line))}`));
+  out.push(rule(`${p}.pdf-cap-over>.lab-cap-figure`, "margin-top:0"));
   if (look.captions.part) out.push(rule(`${p}.lab-cap-part`, `font-family:"${familyName(look.captions.part.font)}";font-size:${px(look.captions.part.size)};line-height:${px(look.captions.part.line)}`), rule(`${p}*+.lab-cap-part`, `margin-top:${px(6)}`));
   out.push(rule(`${p}.lab-cap-figure::before`, `content:"${look.captions.figureName} "`), rule(`${p}.lab-cap-table::before`, `content:"${look.captions.tableName} "`));
-  out.push(rule(`${p}.lab-table :is(td,th)`, `height:${px(look.tables.row)};line-height:${px(look.tables.row)};padding:calc(var(--pdf-r1,0px) + var(--pdf-s1,0px) + var(--pdf-u,0px)) ${px(look.tables.padding)} calc(var(--pdf-r2,0px) + var(--pdf-s2,0px));--pdf-rule:${px(look.tables.rule)}`));
+  out.push(rule(`${p}.lab-table :is(td,th)`, `height:${px(look.tables.row)};line-height:${px(look.tables.row)};padding:calc(var(--pdf-r1,0px) + var(--pdf-s1,0px) + var(--pdf-a,0px) + var(--pdf-u,0px)) ${px(look.tables.padding)} calc(var(--pdf-r2,0px) + var(--pdf-s2,0px) + var(--pdf-d,0px));--pdf-rule:${px(look.tables.rule)}`));
   out.push(rule(`${p}.lab-table :is(th,.lab-cell-bold)`, fontRule({ bold: true }, body.size)), rule(`${p}.lab-table .lab-cell-italic`, fontRule({ italic: true }, body.size)));
   out.push(rule(`${p}.lab-table .lab-cell-mono`, fontRule({ family: "mono" }, body.size)));
+  // \small and the like in front of a table: smaller letters and lower rows.
+  for (const [name, size] of Object.entries(SIZES) as [SizeName, number][]) {
+    const at = `${p}.lab-foreign-table.pdf-size-${name}`, line = px(SIZE_LINES[name]);
+    out.push(rule(`${at} :is(td,th)`, `${fontRule({}, size)};font-size:${px(size)};height:${line};line-height:${line}`));
+    for (const [cell, style] of [[".lab-cell-bold", { bold: true }], [".lab-cell-italic", { italic: true }], [".lab-cell-mono", { family: "mono" }]] as [string, FontStyle][]) out.push(rule(`${at} ${cell}`, fontRule(style, size)));
+  }
   // A formula stands on a line of its own of the usual height; one that is higher makes it higher.
   out.push(rule(`${p}.lab-eq .katex-html::before`, `height:${px(body.line)};vertical-align:${px(baselineIn(body.size, body.line) - body.line)}`));
   out.push(rule(`${p}.lab-raw.pdf-par::before`, `height:${px(look.lists.paragraph - body.line)}`));
@@ -474,6 +481,8 @@ function skipIn(block: PMNode | null | undefined, end: boolean, of = skipOf): nu
 const lifts = new WeakMap<PMNode, { skip: number; give: number }>();
 /** What TeX may move to another place. */
 const FLOATS = /\\begin\{(?:figure|table|algorithm|wrap\w+|sideways\w+|SC\w+|floating\w+|listing)\*?\}|\\(?:input|include|subfile|import|subimport)\s*\{/u;
+/** A figure or a table that stays where it is written ([H] of the package float), so its place in the PDF is known as that of any other block. */
+const STANDS = /^\s*\\begin\{(?:figure|table|algorithm|listing)\*?\}\s*\[\s*H\s*\]/u, floating = (text: string) => FLOATS.test(text.replace(STANDS, ""));
 const FRONT_PART = /^\s*(?:%[^\n]*\n\s*)*\\begin\{(abstractCZ|abstractEN|keywordsCZ|keywordsEN|acknowledgement)\}\s*(\[wide\])?/u;
 /** What the class of the thesis prints at the beginning of these environments. */
 function frontOf(name: string): { front?: Front; run?: string } {
@@ -586,7 +595,7 @@ function planParts(items: RunItem[], sourceOf: (rel: string) => string, rules: R
         const several = part.kind === "hidden" ? null : madeBy(block.text);
         part.made = several?.mades[0] ?? MADE.find(([test]) => test.test(shown.label))?.[1];
         if (part.made) part.mades = several?.mades ?? [part.made];
-        else if (part.kind === "chip" && shown.kind === "lock" && !FLOATS.test(block.text)) part.source = block.text;
+        else if (part.kind === "chip" && shown.kind === "lock" && !floating(block.text)) part.source = block.text;
         if (several?.turn) turn = true;
         if (several?.ends) part.ends = true;
       }
@@ -1025,12 +1034,13 @@ function placePicture(index: number) {
  *  (measured with and without the caption package): how much is to be added above and below that card. */
 function tableShift(card: HTMLElement | null, above: boolean): number {
   const table = card && tables.get(card)?.table, strut = active!.look.captions.strut;
-  if (!table) return 0;
-  const over = !!table.caption && capOver(table);
+  const picture = !!card?.classList.contains("pdf-cap-over");
+  if (!table && !picture) return 0;
+  const over = picture || !!table!.caption && capOver(table!);
   // \LTpre instead of \intextsep, and its caption is a row without a space above.
-  if (above && table.env === "longtable") return -4.33;
+  if (above && table?.env === "longtable") return -4.33;
   if (above) return over ? strut ? -2.33 : 5.87 : -2.3;
-  return over || !table.caption ? strut ? 2.33 : 4.35 : 0;
+  return over || !table!.caption ? strut ? 2.33 : 4.35 : 0;
 }
 /** How much more than under a float is under a long table, pt: \LTpost instead of \intextsep, which \addvspace joins with the space of a heading
  *  or of a list. Not when LaTeX puts something back there, a float that went elsewhere or the notes of the page (behindNotes): then both are there (`split`). */
@@ -1556,7 +1566,7 @@ function listedNumber(cap: Element, tex: string): string | undefined {
 /** The number of such a reference, for a piece that ProseMirror draws again between two compiles. */
 export const rawNumber = (label: string): string | undefined => labels.get(label);
 /** `text`: what the page shows in place of the label of the app; `ink`: which characters of it have the colour of links. */
-type Shown = { parts: AtomPart[] | null; shot?: Shot; thumb?: string; cls?: string; space?: number; text?: string; tex?: string; rows?: string; ink?: [number, number][]; color?: string };
+type Shown = { parts: AtomPart[] | null; shot?: Shot; thumb?: string; grid?: string; cls?: string; space?: number; text?: string; tex?: string; rows?: string; ink?: [number, number][]; color?: string };
 /** Sizes of \small and \footnotesize in a paper of 12 pt. */
 const CODE_SIZE: Record<string, number> = { small: SIZES.small, footnotesize: SIZES.footnotesize };
 const ADDRESS = /^\\(?:url|nolinkurl)\s*\{/u, REF = /^\\(page|eq|auto)?ref\{([^{}]+)\}$/u;
@@ -1573,7 +1583,7 @@ function refText(kind: string | undefined, label: string): string {
 }
 /** Colours of the xcolor package, which are not those of CSS. */
 const COLORS: Record<string, string> = { red: "#f00", green: "#0f0", blue: "#00f", cyan: "#0ff", magenta: "#f0f", yellow: "#ff0", black: "#000", white: "#fff", gray: "#808080", darkgray: "#404040", lightgray: "#bfbfbf", brown: "#bf8040", lime: "#bfff00", olive: "#808000", orange: "#ff8000", pink: "#ffbfbf", purple: "#bf0040", teal: "#008080", violet: "#800080" };
-type Dress = { show?: string; tex?: string; rows?: string; ink?: string; cut?: string; turn?: string; shot?: string; thumb?: string; room?: string };
+type Dress = { show?: string; tex?: string; rows?: string; ink?: string; cut?: string; turn?: string; shot?: string; thumb?: string; grid?: string; room?: string };
 /** Draws an atom as the look says: its text, colours, and the ends of lines inside it. They are again only spans in its own
  *  element, the document does not know of them. `plain` gives the text it has without the look. */
 export const dressAtom = (dom: HTMLElement, decorations: readonly Decoration[], plain?: () => string) => guarded(() => dressOf(dom, decorations, plain), undefined);
@@ -1581,13 +1591,20 @@ function dressOf(dom: HTMLElement, decorations: readonly Decoration[], plain?: (
   const formula = active && dom.classList.contains("lab-math") ? dom.querySelector(".katex") : null;
   if (formula) fitFormula(formula, mathOf(active!));
   const dress: Dress = Object.assign({}, ...decorations.map(d => d.spec as Dress)), was = dressed.get(dom);
-  if (!was && dress.show === undefined && !dress.tex && !dress.ink && !dress.cut && !dress.turn && !dress.shot && dress.thumb === undefined && !dress.room) return;
+  if (!was && dress.show === undefined && !dress.tex && !dress.ink && !dress.cut && !dress.turn && !dress.shot && dress.thumb === undefined && !dress.grid && !dress.room) return;
   if (dress.shot) { if (was?.shot !== dress.shot) dom.replaceChildren(...preview(dress.shot, { root: () => null, mainDir: () => null, graphicsPaths: () => [], ...lockedPictures.host?.() })); dressed.set(dom, dress); return; }
   if (dress.thumb !== undefined) {
     // A figure in an item: a small picture with its caption beside the text.
     if (was?.thumb !== dress.thumb || was.show !== dress.show) dom.replaceChildren(...dress.thumb ? preview(dress.thumb, { root: () => null, mainDir: () => null, graphicsPaths: () => [], ...lockedPictures.host?.() }) : [], ...numbered(dress.show ?? ""));
     dressed.set(dom, dress); return;
   }
+  if (dress.grid) {
+    // The look may have changed under the same source: the table of now is another box then.
+    const grid = gridIn(S.raw.create({ source: dress.grid }));
+    if (grid && drawnGrids.get(dom) !== grid) { dom.replaceChildren(grid.box.cloneNode(true)); drawnGrids.set(dom, grid); }
+    dressed.set(dom, dress); return;
+  }
+  drawnGrids.delete(dom);
   dom.querySelectorAll<HTMLElement>(".pdf-cut").forEach(e => e.replaceWith(...e.childNodes));
   dom.querySelectorAll<HTMLElement>(".katex-html>.katex-base").forEach(b => { b.style.removeProperty("--pdf-rel"); b.style.removeProperty("--pdf-bin"); b.style.removeProperty("--pdf-word"); b.style.removeProperty("--pdf-up"); b.style.removeProperty("--pdf-down"); });
   dom.normalize();
@@ -1627,7 +1644,7 @@ function dressOf(dom: HTMLElement, decorations: readonly Decoration[], plain?: (
   at.style.setProperty("--pdf-gap", `${gap}px`);
   bases[turn.at - 1]?.after(at);
 }
-const dressed = new WeakMap<HTMLElement, Dress>();
+const dressed = new WeakMap<HTMLElement, Dress>(), drawnGrids = new WeakMap<HTMLElement, Grid>();
 function wrap(dom: HTMLElement, from: number, to: number, cls: string, style = "") {
   const walk = document.createTreeWalker(dom, NodeFilter.SHOW_TEXT), all: Text[] = [];
   while (walk.nextNode()) all.push(walk.currentNode as Text);
@@ -1690,7 +1707,35 @@ function heldIn(source: string, room: number): Shot & { all: number } | null {
   const lines = Math.max(1, Math.ceil(active!.metrics.width(figureName + " 1" + separator + text, styleName({ file: font, size })) / room));
   return { ...shot, all: shot.height + (/\\caption/u.test(source) ? figure + (lines - 1) * line + (strut || DEEP.test(text) ? 2.33 : 0) : 0) };
 }
-export const isShown = (node: PMNode) => displayTex(node) !== null || isHeld(node);
+/** A table without a float in an item, in a paragraph of its own or in center (word-paper.ts, readAround): drawn as every other table, only to look at. */
+const GRID = /^(\\begin\{center\}\s*(\\[A-Za-z]+\s*)?)?(\\begin\{(tabular[*x]?)\}[^]*\\end\{\4\})(?:\s*\\end\{center\})?$/u;
+type Grid = { box: HTMLElement; width: number; height: number; middle: boolean };
+const grids = new Map<string, Grid | null>();
+let gridsFor = "", gridRules: Rules | null = null;
+function gridIn(node: PMNode | null | undefined): Grid | null {
+  if (!active || !paper || node?.type !== S.raw) return null;
+  const source = node.attrs.source as string, found = source.includes("\\begin{tabular") ? GRID.exec(source) : null;
+  if (!found) return null;
+  if (gridsFor !== `${active.version}|${unitsVersion}` || gridRules !== noteRules) { grids.clear(); gridsFor = `${active.version}|${unitsVersion}`; gridRules = noteRules; }
+  let own = grids.get(source);
+  if (own !== undefined) return own;
+  const table = decodeForeign(found[3], noteRules);
+  own = null;
+  if (table?.type === "table" && (!found[2] || /^\\(?:centering|normalsize)\s*$/u.test(found[2]) || tableSize(found[2]))) {
+    const box = document.createElement("div"), host: ForeignHost = { current: () => found[3], replace: () => false, rules: () => noteRules, root: () => null, mainDir: () => null, graphicsPaths: () => [], note: () => {}, readOnly: true };
+    box.style.cssText = "position:absolute;visibility:hidden;left:0;top:0;width:max-content";
+    renderForeign(box, table, host);
+    paper.append(box);
+    dressTable(box, { table, source: found[3] }, tableSize(found[2] ?? ""));
+    const size = box.querySelector("table")!.getBoundingClientRect(), scale = PT * pageZoom();
+    box.remove(); box.removeAttribute("style");
+    if (size.height) own = { box, width: size.width / scale, height: size.height / scale, middle: !!found[1] };
+  }
+  if (grids.size > 500) grids.clear();
+  grids.set(source, own);
+  return own;
+}
+export const isShown = (node: PMNode) => displayTex(node) !== null || isHeld(node) || gridIn(node) !== null;
 const isHeld = (node: PMNode | null | undefined) => !!active && node?.type === S.raw && heldIn(node.attrs.source as string, active.look.page.textWidth) !== null;
 /** The blank line before the next paragraph of an item. */
 const isBlank = (node: PMNode | null | undefined) => node?.type === S.raw && node.attrs.source === BLANK_LINE;
@@ -1734,6 +1779,17 @@ function placeShown(paragraph: PMNode, laid: Laid | null, place: Place, look: Lo
       out.set(at, `padding-top:${px(up)};height:${px(held.all + (next ? under : 0))};--pdf-out:${px(look.page.textWidth - place.width)};--pdf-aside:${px(aside(node.attrs.source as string, look))};--pdf-w:${px(held.width)};--pdf-h:${px(held.height)};--pdf-cap:${px(figure - baselineIn(size, high))};font:${px(size)}/${px(high)} "${familyName(font)}"`);
       return;
     }
+    const grid = gridIn(node);
+    if (grid) {
+      // Its middle stands on the axis of formulas. center has \topsep around itself, in a list twice its \parsep.
+      const axis = look.body.size / 4, rise = grid.height / 2 + axis, fall = grid.height / 2 - axis, i = laid?.lines.findIndex(l => l.from <= at && at < l.to) ?? -1, over = laid?.lines[i - 1], apart = place.apart ?? look.lists.paragraph - line;
+      const low = over && DEEP.test(paragraph.textBetween(over.from, over.to, "", " ")) ? 2.4 : 0, next = paragraph.maybeChild(n + 1), split = isBlank(paragraph.maybeChild(n - 1));
+      const up = touch(low, rise) + (grid.middle ? 2 * apart + (split ? PARTOPSEP : apart) : 0), under = grid.middle ? 2 * apart + (split ? PARTOPSEP : 0) + (next && !isBlank(next) ? apart : 0) : 0;
+      const height = Math.max(rise, boxTop(look, "text")) + Math.max(fall, boxBottom(look, "text")) + touch(fall, high);
+      if (i >= 0) laid!.lines[i].shown = { up, height, rise: Math.max(rise, boxTop(look, "text")), under, short: true };
+      out.set(at, `padding-top:${px(Math.max(0, up))};${up < 0 ? `margin-top:${px(up)};` : ""}height:${px(height + (next ? under : 0))}`);
+      return;
+    }
     const tex = displayTex(node), own = tex === null ? null : measured.get(tex), i = laid?.lines.findIndex(l => l.from <= at && at < l.to) ?? -1;
     if (!own) return;
     const begins = !n || isBlank(paragraph.child(n - 1)), over = begins ? undefined : laid?.lines[i - 1], before = displayTex(paragraph.maybeChild(n - 1)), behind = displayTex(paragraph.maybeChild(n + 1)), last = n === paragraph.childCount - 1;
@@ -1775,6 +1831,8 @@ function shownRaw(source: string, style: string, look: Look, room = look.page.te
   const float = floatIn(source), held = float && heldIn(source, look.page.textWidth);
   if (held) return { parts: [{ newline: true }, { width: Math.min(held.width, room), open: true }, { newline: true }], cls: "pdf-display pdf-figure-in", text: float!.label, thumb: held.path };
   if (float) return { parts: [{ width: 0, open: true }], cls: "pdf-float-in", text: float.label, thumb: float.path ?? "" };
+  const grid = gridIn(S.raw.create({ source }));
+  if (grid) return { parts: [{ newline: true }, { width: Math.min(grid.width, room), open: true }, { newline: true }], cls: "pdf-display pdf-table-in" + (grid.middle ? "" : " pdf-table-left"), grid: source };
   const alone = displayTex(S.raw.create({ source }));
   if (alone) {
     measure([alone]);
@@ -1857,7 +1915,7 @@ type Place = { width: number; indent: number; justify: boolean; base: Base; loos
 /** A formula in a text of another size than that of the text; `whole`: no line ends in it. */
 const sized = ({ width, stretch, shrink, breaks, cuts }: Size, by: number, whole = false): Size => ({ width: width * by, stretch: stretch * by, shrink: shrink * by, cuts: whole ? [] : cuts,
   breaks: whole ? [] : breaks.map(b => ({ ...b, width: b.width * by, stretch: b.stretch * by, shrink: b.shrink * by, skip: { width: b.skip.width * by, stretch: b.skip.stretch * by, shrink: b.skip.shrink * by } })) });
-type Drawn = { at: number; to?: number; cls?: string; style?: string; show?: string; tex?: string; rows?: string; ink?: string; by?: string; shot?: Shot; thumb?: string; room?: string };
+type Drawn = { at: number; to?: number; cls?: string; style?: string; show?: string; tex?: string; rows?: string; ink?: string; by?: string; shot?: Shot; thumb?: string; grid?: string; room?: string };
 const cache = new WeakMap<PMNode, { key: string; laid: Laid | null; marks: Drawn[] }>();
 /** How high the pictures among these characters of a paragraph are, pt; 0 without one. */
 export const insetHigh = (paragraph: PMNode, from: number, to: number) => Math.max(0, ...(cache.get(paragraph)?.marks ?? []).map(m => m.shot && m.at >= from && m.at < to ? m.shot.height : 0));
@@ -1879,8 +1937,8 @@ function lay(paragraph: PMNode, place: Place, look: Look) {
     }
     if (node.type !== S.raw) return;
     if (isIdle(paragraph, n)) idle.add(node);
-    const { cls, space, text, tex, rows, ink, color, shot, thumb } = shownRaw(idle.has(node) ? "{}" : node.attrs.source as string, textStyle(node.marks).style, look, place.width), drop = drops?.get(at), style = thumb !== undefined ? `--pdf-out:${px(look.page.textWidth - place.width)};--pdf-side:${px(Math.min(72, look.page.left - 10))}` : space ? `--pdf-space:${space}em` : color ? `--pdf-color:${color}` : drop ? `--pdf-drop:${px(drop + boxBottom(look, "text"))}` : "";
-    if (cls || text !== undefined) marks.push({ at, ...cls || color ? { cls: [cls, color && "pdf-colored", drop && "pdf-drop"].filter(Boolean).join(" ") } : {}, ...style ? { style } : {}, ...text !== undefined ? { show: text } : {}, ...tex ? { tex } : {}, ...rows ? { rows } : {}, ...ink ? { ink: JSON.stringify(ink) } : {}, ...shot ? { shot } : {}, ...thumb !== undefined ? { thumb } : {} });
+    const { cls, space, text, tex, rows, ink, color, shot, thumb, grid } = shownRaw(idle.has(node) ? "{}" : node.attrs.source as string, textStyle(node.marks).style, look, place.width), drop = drops?.get(at), style = thumb !== undefined ? `--pdf-out:${px(look.page.textWidth - place.width)};--pdf-side:${px(Math.min(72, look.page.left - 10))}` : space ? `--pdf-space:${space}em` : color ? `--pdf-color:${color}` : drop ? `--pdf-drop:${px(drop + boxBottom(look, "text"))}` : "";
+    if (cls || text !== undefined) marks.push({ at, ...cls || color ? { cls: [cls, color && "pdf-colored", drop && "pdf-drop"].filter(Boolean).join(" ") } : {}, ...style ? { style } : {}, ...text !== undefined ? { show: text } : {}, ...tex ? { tex } : {}, ...rows ? { rows } : {}, ...ink ? { ink: JSON.stringify(ink) } : {}, ...shot ? { shot } : {}, ...thumb !== undefined ? { thumb } : {}, ...grid ? { grid } : {} });
   });
   measure(formulas);
   // The author's initials behind a change: in the PDF they have their place on the line, here they are drawn by a rule (data-by).
@@ -1973,7 +2031,7 @@ function paragraphDecorations(out: Decoration[], paragraph: PMNode, pos: number,
   const start = pos + 1;
   if (classes.length) attrs.class = classes.join(" ");
   if (Object.keys(attrs).length) out.push(Decoration.node(pos, pos + paragraph.nodeSize, attrs));
-  for (const m of marks) out.push(Decoration.inline(start + m.at, start + (m.to ?? m.at + 1), { ...m.cls ? { class: m.cls } : {}, ...m.style ? { style: m.style } : {}, ...m.by ? { "data-by": m.by } : {} }, { ...m.show !== undefined ? { show: m.show } : {}, ...m.tex ? { tex: m.tex } : {}, ...m.rows ? { rows: m.rows } : {}, ...m.ink ? { ink: m.ink } : {}, ...m.shot ? { shot: m.shot.path } : {}, ...m.thumb !== undefined ? { thumb: m.thumb } : {}, ...m.room ? { room: m.room } : {} }));
+  for (const m of marks) out.push(Decoration.inline(start + m.at, start + (m.to ?? m.at + 1), { ...m.cls ? { class: m.cls } : {}, ...m.style ? { style: m.style } : {}, ...m.by ? { "data-by": m.by } : {} }, { ...m.show !== undefined ? { show: m.show } : {}, ...m.tex ? { tex: m.tex } : {}, ...m.rows ? { rows: m.rows } : {}, ...m.grid ? { grid: m.grid } : {}, ...m.ink ? { ink: m.ink } : {}, ...m.shot ? { shot: m.shot.path } : {}, ...m.thumb !== undefined ? { thumb: m.thumb } : {}, ...m.room ? { room: m.room } : {} }));
   for (const m of laid?.mends ?? []) {
     if (m.atom) { out.push(Decoration.inline(start + m.from, start + m.to, {}, { cut: JSON.stringify(m.atom) })); continue; }
     const own: Record<string, string> = {};
@@ -2344,14 +2402,14 @@ function overStrut(line: string): number {
 }
 /** A cell of a column with a width has the lines of TeX, with its hyphens. Its text stays what it was: typing takes the lines away, and they are made again when the caret has left. */
 const brokenCells = new WeakMap<HTMLElement, string>();
-function breakCell(td: HTMLElement, width: number, justify: boolean) {
-  const text = td.textContent ?? "", key = [active!.version, width.toFixed(1), justify, td.className.includes("lab-cell-bold"), td.className.includes("lab-cell-italic"), text].join("|"), old = brokenCells.get(td);
+function breakCell(td: HTMLElement, width: number, justify: boolean, size: SizeName | null = null) {
+  const text = td.textContent ?? "", key = [active!.version, width.toFixed(1), justify, size, td.className.includes("lab-cell-bold"), td.className.includes("lab-cell-italic"), text].join("|"), old = brokenCells.get(td);
   if (old === key || width < 20 || td.contains(document.activeElement) || old === undefined && [...td.childNodes].some(n => n.nodeType !== Node.TEXT_NODE)) return;
   // Two hyphens are drawn as a dash (word-foreign-ui.ts), and more spaces are one: there the browser breaks the lines.
   const plain = !!text && !/--|[^\S\u00a0]{2}|[^\S\u00a0 ]/u.test(text), marks = [...td.classList.contains("lab-cell-bold") ? [wordSchema.marks.bold.create()] : [], ...td.classList.contains("lab-cell-italic") ? [wordSchema.marks.italic.create()] : []];
-  const look = active!.look, doc = S.paragraph.create(null, plain ? [wordSchema.text(text, marks)] : []), { laid } = plain ? lay(doc, { width, indent: 0, justify, base: body(look), notes: 0, note: true, loose: true }, look) : { laid: null };
+  const look = active!.look, doc = S.paragraph.create(null, plain ? [wordSchema.text(text, marks)] : []), { laid } = plain ? lay(doc, { width, indent: 0, justify, base: size ? { style: {}, size: SIZES[size] } : body(look), notes: 0, note: true, loose: true }, look) : { laid: null };
   // One line whose spaces TeX made narrower would be two in the browser.
-  if (laid && (laid.lines.length > 1 || laid.lines[0].spacing < 0)) { td.replaceChildren(...laidSpans({ doc, laid }, body(look))); td.classList.add("pdf-cell-laid"); td.oninput = () => td.classList.remove("pdf-cell-laid"); }
+  if (laid && (laid.lines.length > 1 || laid.lines[0].spacing < 0)) { td.replaceChildren(...laidSpans({ doc, laid }, size ? { style: {}, size: SIZES[size] } : body(look))); td.classList.add("pdf-cell-laid"); td.oninput = () => td.classList.remove("pdf-cell-laid"); }
   else unbreakCell(td);
   brokenCells.set(td, key);
 }
@@ -2395,6 +2453,35 @@ export function longTable(card: HTMLElement): LongTable | null {
   const lines = table.lines, last = lines[lines.length - 1];
   return longParts([...lines.map((line, r) => source.slice(r ? lines[r - 1].next ?? lines[r - 1].end : table.spec.to, line.from)), source.slice(last.next ?? last.end)].map(uncommented));
 }
+/** The size of the letters a table has from the commands in front of it. A group that has ended, also its caption, says nothing about it. */
+function tableSize(source: string): SizeName | null {
+  let text = uncommented(source).replace(/\\[{}]/gu, "");
+  for (let was = ""; was !== text;) { was = text; text = text.replace(/\{[^{}]*\}/gu, " "); }
+  const name = [...text.matchAll(/\\(tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge)(?![A-Za-z@])/gu)].pop()?.[1];
+  return name && name !== "normalsize" ? name as SizeName : null;
+}
+/** booktabs: \defaultaddspace is half an em. */
+const addedSpace = (text: string) => [...text.matchAll(/\\addlinespace(?![A-Za-z@])\s*(?:\[([^\]]*)\])?/gu)].reduce((sum, m) => sum + (m[1] === undefined ? UNITS.em / 2 : lengthOf(m[1], 0) ?? 0), 0);
+const TABLE_RULE = /\\(?:hline|cline|toprule|midrule|bottomrule|cmidrule)(?![A-Za-z@])/gu;
+/** The space above and under the rules in what stands between two rows. */
+function spacesBy(text: string): { over: number; under: number } {
+  const rules = [...text.matchAll(TABLE_RULE)];
+  return rules.length ? { over: addedSpace(text.slice(0, rules[0].index)), under: addedSpace(text.slice(rules[0].index)) } : { over: addedSpace(text), under: 0 };
+}
+/** \\[6pt]: the row is so much deeper. */
+const deeper = (end: string) => Math.max(0, lengthOf(/\[([^\]]*)\]\s*$/u.exec(end)?.[1] ?? "", 0) ?? 0);
+/** Letters of a \multirow stand in the middle of its rows. */
+function middleRows(card: HTMLElement, table: ForeignTable, source: string) {
+  const rows = [...card.querySelectorAll<HTMLTableRowElement>(".lab-foreign-table tr")];
+  rows.forEach((tr, r) => { for (const td of tr.querySelectorAll<HTMLTableCellElement>("td")) {
+    const cell = table.rows[r]?.[td.cellIndex], n = Number(cell && /^\s*\\multirow\s*(?:\[[^\]]*\]\s*)?\{\s*(\d+)\s*\}/u.exec(source.slice(cell.outer.from, cell.outer.to))?.[1]), last = rows[r + n - 1];
+    let box = td.querySelector<HTMLElement>(":scope>.pdf-multirow");
+    if (!(n > 1) || !last) { if (box) box.replaceWith(...box.childNodes); continue; }
+    if (!box) { box = document.createElement("span"); box.className = "pdf-multirow"; box.append(...td.childNodes); td.append(box); }
+    const own = tr.getBoundingClientRect(), end = last.getBoundingClientRect(), scale = pageZoom() * (Number(td.closest<HTMLElement>(".lab-foreign-table")!.style.zoom) || 1);
+    box.style.top = px((end.bottom - own.bottom) / 2 / scale / PT);
+  } });
+}
 const LINES = ["pdf-top", "pdf-bottom", "pdf-left", "pdf-right", "pdf-heavy", "pdf-heavy-bottom", "pdf-light", "pdf-light-bottom", "pdf-under", "pdf-over", "pdf-wide", "pdf-tight-left", "pdf-tight-right"];
 const UNITS: Record<string, number> = { pt: 1, cm: 28.4528, mm: 2.84528, in: 72.27, bp: 1.00375, pc: 12, em: 11.75, ex: EX };
 /** A length of the source in pt; `\\textwidth` and the like are `width`. Null: not a plain length. */
@@ -2403,11 +2490,16 @@ export function lengthOf(text: string, width: number): number | null {
   if (!m || !m[1] && m[2][0] !== "\\") return null;
   return (m[1] ? Number(m[1].replace(",", ".")) : 1) * (UNITS[m[2]] ?? width);
 }
+/** Figures with their caption above the picture. */
+const overFigures = new Set<HTMLElement>();
 /** Pictures of the author: as wide as the source says. Only custom properties, page-look.css uses them while the look is on. */
 /** With hyperref (the thesis has it) and float, but without caption, the end of the line between a picture and its caption stays a space, so the picture stands
  *  half of it to the left, pt. */
 const aside = (source: string, look: Look | undefined) => look?.id === "thesis" && !look.captions.strut && foundFor.some(t => /\\usepackage\s*(?:\[[^\]]*\]\s*)?\{(?:[^{}]*,)?\s*float\s*[,}]/u.test(t)) && /\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)?\{[^{}]*\}[ \t]*(?:\n[ \t]*|[ \t])\\caption(?![A-Za-z@])/u.test(source) ? -1.956 : 0;
 export function lookFigure(card: HTMLElement, figure: ForeignFigure, source: string) {
+  const first = figure.parts[0]?.file ?? figure.file, over = !!figure.caption && !!first && figure.caption.from < first.from;
+  card.classList.toggle("pdf-cap-over", over);
+  if (over) overFigures.add(card); else overFigures.delete(card);
   const textWidth = active?.look.page.textWidth ?? (found && "look" in found ? found.look.page.textWidth : 0);
   if (!textWidth) return;
   const options = (place: { from: number } | null) => place ? /\\includegraphics\*?\s*(?:\[([^\]]*)\])?\s*\{$/u.exec(source.slice(0, place.from))?.[1] ?? "" : "";
@@ -2450,13 +2542,24 @@ function scaleTable(card: HTMLElement, grid: HTMLElement) {
 }
 function undressTables() {
   scaled.disconnect();
-  for (const card of tables.keys()) { const grid = card.querySelector<HTMLElement>(".lab-foreign-table"); for (const name of ["width", "zoom", "--pdf-scale", "--pdf-low"]) grid?.style.removeProperty(name); if (!grid?.getAttribute("style")) grid?.removeAttribute("style"); }
+  for (const card of overFigures) card.style.removeProperty("--pdf-under-cap");
+  for (const box of [...tables.keys()].flatMap(card => [...card.querySelectorAll<HTMLElement>(".pdf-multirow")])) box.replaceWith(...box.childNodes);
+  for (const card of tables.keys()) { const grid = card.querySelector<HTMLElement>(".lab-foreign-table"); grid?.classList.remove(...Object.keys(SIZES).map(name => "pdf-size-" + name)); for (const name of ["width", "zoom", "--pdf-scale", "--pdf-low"]) grid?.style.removeProperty(name); if (!grid?.getAttribute("style")) grid?.removeAttribute("style"); }
   for (const card of tables.keys()) { card.classList.remove("pdf-below", "pdf-long-table", "pdf-cap-wide", "pdf-bare"); card.style.removeProperty("--pdf-bare"); card.style.removeProperty("--pdf-under-cap"); }
-  for (const card of tables.keys()) for (const td of card.querySelectorAll<HTMLElement>("td")) { unbreakCell(td); td.classList.remove(...LINES); for (const name of ["text-align", "width", "min-width", "max-width", "vertical-align", "--pdf-u"]) td.style.removeProperty(name); if (!td.className) td.removeAttribute("class"); if (!td.getAttribute("style")) td.removeAttribute("style"); }
+  for (const card of tables.keys()) for (const td of card.querySelectorAll<HTMLElement>("td")) { unbreakCell(td); td.classList.remove(...LINES); for (const name of ["text-align", "width", "min-width", "max-width", "vertical-align", "padding-left", "--pdf-u", "--pdf-a", "--pdf-d"]) td.style.removeProperty(name); if (!td.className) td.removeAttribute("class"); if (!td.getAttribute("style")) td.removeAttribute("style"); }
 }
-function dressTables() { for (const card of [...tables.keys()]) if (card.isConnected) dressTable(card); else if (!parts.some(p => p.card === card)) tables.delete(card); }
-function dressTable(card: HTMLElement) {
-  const { table, source } = tables.get(card)!, textWidth = active!.look.page.textWidth, columns: { align: string; left: boolean; right: boolean; width: number | null; fill: boolean; vertical: string; tightLeft: boolean; tightRight: boolean; even: boolean }[] = [];
+/** How far under its caption a table or a picture stands. */
+function underCap(card: HTMLElement, cap: Element, long = false) {
+  // Without the caption package only the letters of its last line keep the table away, and \lineskip.
+  const editor = [...views].find(v => cap.contains(v.dom)), laid = editor && lookLines(editor)[0]?.laid, words = laid && editor ? editor.state.doc.firstChild!.textBetween(laid.lines[laid.lines.length - 1]?.from ?? 0, editor.state.doc.firstChild!.content.size, "", " ") : cap.textContent ?? "";
+  const { line, size } = active!.look.body, depth = /[gjpqyýQ,;()[\]/]/u.test(words) ? 2.45 : 0.13;
+  card.style.setProperty("--pdf-under-cap", px(active!.look.captions.strut ? 10 : depth + (long ? line : 1) - (line - baselineIn(size, line))));
+}
+function dressTables() {
+  for (const card of overFigures) { const cap = card.isConnected && [...card.children].find(c => c.classList.contains("lab-cap")); if (cap) underCap(card, cap); else if (!parts.some(p => p.card === card)) overFigures.delete(card); }
+  for (const card of [...tables.keys()]) if (card.isConnected) dressTable(card); else if (!parts.some(p => p.card === card)) tables.delete(card); }
+function dressTable(card: HTMLElement, { table, source }: Table = tables.get(card)!, letters = tableSize(source.slice(0, table.spec.from))) {
+  const textWidth = active!.look.page.textWidth, columns: { align: string; left: boolean; right: boolean; width: number | null; fill: boolean; vertical: string; tightLeft: boolean; tightRight: boolean; even: boolean }[] = [];
   let spec = source.slice(table.spec.from, table.spec.to), bar = false, tight = false, before = "";
   while (/\*\{\d+\}\{[^{}]*\}/u.test(spec)) spec = spec.replace(/\*\{(\d+)\}\{([^{}]*)\}/u, (_, n: string, what: string) => what.repeat(Math.min(30, Number(n))));
   const group = (from: number) => { let depth = 0, i = from; do { if (spec[i] === "{") depth++; else if (spec[i] === "}") depth--; i++; } while (depth && i < spec.length); return spec.slice(from + 1, i - 1); };
@@ -2475,17 +2578,16 @@ function dressTable(card: HTMLElement) {
       bar = tight = false; before = "";
     }
   }
-  // tabularx: the X columns share what the others leave of its width.
-  const filled = columns.filter(c => c.fill).length, total = filled ? lengthOf(/\\begin\{tabularx\}\s*\{([^{}]*)\}\s*(?:\[[^\]]*\]\s*)?\{$/u.exec(source.slice(0, table.spec.from))?.[1] ?? "", textWidth) : null;
+  // tabularx: the X columns share what the others leave of its width. tabular*: the space between the columns does, with \extracolsep{\fill}.
+  const filled = columns.filter(c => c.fill).length, spread = table.env !== "longtable" && !filled && /@\{\s*\\extracolsep\s*\{\s*\\fill\s*\}\s*\}/u.test(source.slice(table.spec.from, table.spec.to));
+  const total = filled || spread ? lengthOf(/\\begin\{tabular[x*]\}\s*\{([^{}]*)\}\s*(?:\[[^\]]*\]\s*)?\{$/u.exec(source.slice(0, table.spec.from))?.[1] ?? "", textWidth) : null;
   const grid = card.querySelector<HTMLElement>(".lab-foreign-table"), cap = [...card.children].find(c => c.classList.contains("lab-cap"));
   if (capOver(table) && cap) {
-    // Without the caption package only the letters of its last line keep the table away, and \lineskip.
-    const editor = [...views].find(v => cap.contains(v.dom)), laid = editor && lookLines(editor)[0]?.laid, words = laid && editor ? editor.state.doc.firstChild!.textBetween(laid.lines[laid.lines.length - 1]?.from ?? 0, editor.state.doc.firstChild!.content.size, "", " ") : cap.textContent ?? "";
-    const { line, size } = active!.look.body, depth = /[gjpqyýQ,;()[\]/]/u.test(words) ? 2.45 : 0.13;
-    card.style.setProperty("--pdf-under-cap", px(active!.look.captions.strut ? 10 : depth + (table.env === "longtable" ? line : 1) - (line - baselineIn(size, line))));
+    underCap(card, cap, table.env === "longtable");
   } else card.style.removeProperty("--pdf-under-cap");
-  if (grid) grid.style.width = total ? px(total) : "";
-  if (grid && (table.lines.length < 3 || WRAPPED.test(source.slice(0, table.spec.from)))) { scaleTable(card, grid); scaled.observe(grid); }
+  for (const name of Object.keys(SIZES)) grid?.classList.toggle("pdf-size-" + name, name === letters);
+  if (grid) grid.style.width = total && !spread ? px(total) : "";
+  if (grid && tables.has(card) && (table.lines.length < 3 || WRAPPED.test(source.slice(0, table.spec.from)))) { scaleTable(card, grid); scaled.observe(grid); }
   const rules = (from: number, to: number) => uncommented(source.slice(Math.max(0, from), Math.max(0, to)));
   const has = (text: string) => ({ line: /\\(?:hline|toprule|midrule|bottomrule)(?![A-Za-z@])/u.test(text), heavy: /\\(?:toprule|bottomrule)(?![A-Za-z@])/u.test(text), light: /\\midrule(?![A-Za-z@])/u.test(text), spaced: /\\(?:toprule|midrule|bottomrule|cmidrule)(?![A-Za-z@])/u.test(text), some: [...text.matchAll(/\\(?:cline|cmidrule(?:\[[^\]]*\])?(?:\([^)]*\))?)\{(\d+)-(\d+)\}/gu)].map(m => [Number(m[1]) - 1, Number(m[2]) - 1]) });
   const last = table.lines.length - 1, close = source.indexOf("\\end{", table.lines[last]?.end ?? 0), shared: [HTMLElement, boolean][] = [];
@@ -2497,6 +2599,9 @@ function dressTable(card: HTMLElement) {
     const above = has(rules(r ? table.lines[r - 1].end : table.spec.to, table.rows[r][0]?.outer.from ?? line.from).split(PART_END).pop()!), below = r === last ? has(rules(line.end, close < 0 ? source.length : close)) : parts.length ? has(under) : null;
     // Rules written before the first cell on its own row belong to its `outer` place.
     const own = has(rules(line.from, table.rows[r][0]?.from ?? line.from));
+    // \\[6pt] and \addlinespace.
+    const between = (from: number, to: number) => spacesBy(rules(from, to)), lead = between(r ? table.lines[r - 1].next ?? table.lines[r - 1].end : table.spec.to, table.rows[r][0]?.outer.from ?? line.from), tail = between(line.next ?? line.end, r < last ? table.rows[r + 1][0]?.outer.from ?? line.end : close < 0 ? source.length : close);
+    const down = tail.over + (line.next === null ? 0 : deeper(uncommented(source.slice(line.end, line.next)))), up = lead.under + (r ? 0 : lead.over);
     const next = r < last ? has(under) : null, nextOwn = r < last && !parts.length ? has(rules(table.lines[r + 1].from, table.rows[r + 1][0]?.from ?? 0)) : null;
     for (const td of tr.querySelectorAll<HTMLTableCellElement>("td")) {
       const column = Number(td.dataset.col), end = column + td.colSpan - 1, in_ = (list: number[][]) => list.some(([a, b]) => column >= a && end <= b);
@@ -2517,17 +2622,32 @@ function dressTable(card: HTMLElement) {
       td.classList.toggle("pdf-tight-left", !!columns[column]?.tightLeft);
       td.classList.toggle("pdf-tight-right", !!columns[end]?.tightRight);
       td.classList.toggle("pdf-wide", !!width || !!one?.fill && !!total);
+      if (up) td.style.setProperty("--pdf-a", px(up)); else td.style.removeProperty("--pdf-a");
+      if (down) td.style.setProperty("--pdf-d", px(down)); else td.style.removeProperty("--pdf-d");
       td.style.textAlign = many ? many[2] === "l" ? "left" : many[2] === "r" ? "right" : "center" : td.colSpan > 1 ? "center" : one?.align ?? "left";
       td.style.verticalAlign = one?.vertical ?? "";
       td.style.minWidth = td.style.maxWidth = width;
-      td.style.width = width || (total && one ? one.fill ? `${100 / filled}%` : "1px" : "");
-      if (one?.width) breakCell(td, one.width, one.even); else if (one?.fill && total) shared.push([td, one.even]); else unbreakCell(td);
+      td.style.width = width || (total && !spread && one ? one.fill ? `${100 / filled}%` : "1px" : "");
+      if (one?.width) breakCell(td, one.width, one.even, letters); else if (one?.fill && total) shared.push([td, one.even]); else unbreakCell(td);
     }
   });
-  for (const [td, even] of shared) breakCell(td, (parseFloat(getComputedStyle(td).width) || 0) / PT, even);
+  for (const [td, even] of shared) breakCell(td, (parseFloat(getComputedStyle(td).width) || 0) / PT, even, letters);
+  if (grid) spreadTable(grid, spread ? total : null, columns.length);
   for (const td of card.querySelectorAll<HTMLElement>(".lab-foreign-table td")) {
     const over = overStrut(td.querySelector(".pdf-note-end") ? [...td.childNodes].slice(0, [...td.children].findIndex(e => e.classList.contains("pdf-note-end"))).map(n => n.textContent).join("") : td.textContent ?? "");
     if (over) td.style.setProperty("--pdf-u", px(over)); else td.style.removeProperty("--pdf-u");
+  }
+  middleRows(card, table, source);
+}
+/** tabular* with \extracolsep{\fill}: what its columns leave of its width stands in front of every one but the first. */
+function spreadTable(grid: HTMLElement, total: number | null, count: number) {
+  const cells = [...grid.querySelectorAll<HTMLTableCellElement>("td")].filter(td => Number(td.dataset.col) > 0);
+  for (const td of cells) td.style.removeProperty("padding-left");
+  if (total === null || count < 2) return;
+  // The browser rounds the width of every column, so what is still missing is shared once more.
+  for (let i = 0; i < 2; i++) {
+    const free = total - grid.getBoundingClientRect().width / pageZoom() / (Number(grid.style.zoom) || 1) / PT;
+    if (free > 0) for (const td of cells) td.style.paddingLeft = px((parseFloat(getComputedStyle(td).paddingLeft) || 0) / PT + free / (count - 1));
   }
 }
 /** Numbers of the notes under the text: a thesis counts them anew in every chapter. */

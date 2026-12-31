@@ -532,17 +532,24 @@ function readFull(s: string, m: string, from: number, to: number, rules: Rules, 
   }
   return null;
 }
-/** What stands between the texts of an item: white space, comments, formulas on lines of their own, figures and tables. A backslash takes the sign behind it along. */
-const BETWEEN = /\\[\\$% \t\n]|(?:[ \t]*(?:%[^\n]*)?\n)+[ \t]*|[ \t]+|\\\[((?:\\[^]|[^%\\])*?)\\\]|\$\$((?:\\[^]|[^$%\\])*?)\$\$|\\begin\{(displaymath|(?:equation|align|gather)\*?)\}((?:\\[^]|[^%\\])*?)\\end\{\3\}|\\begin\{((?:figure|table)\*?)\}(?:\\[^]|[^%\\])*?\\end\{\5\}/gu, FLOATED = /\\begin\{(?:figure|table)\*?\}/u;
+/** What stands between the texts of an item: white space, comments, formulas on lines of their own, figures and tables, also a table without a float. A backslash takes the sign behind it along. */
+const BETWEEN = /\\[\\$% \t\n]|(?:[ \t]*(?:%[^\n]*)?\n)+[ \t]*|[ \t]+|\\\[((?:\\[^]|[^%\\])*?)\\\]|\$\$((?:\\[^]|[^$%\\])*?)\$\$|\\begin\{(displaymath|(?:equation|align|gather)\*?)\}((?:\\[^]|[^%\\])*?)\\end\{\3\}|\\begin\{((?:figure|table)\*?)\}(?:\\[^]|[^%\\])*?\\end\{\5\}|\\begin\{(tabular[*x]?)\}(?:\\[^]|[^%\\])*?\\end\{\6\}|\\begin\{center\}\s*(?:\\[A-Za-z]+\s*)?\\begin\{(tabular[*x]?)\}(?:\\[^]|[^%\\])*?\\end\{\7\}\s*\\end\{center\}/gu, FLOATED = /\\begin\{(?:figure|table)\*?\}/u;
 /** WORD-WYSIWYG-001: the text of an item around its formulas on lines of their own and its blank lines. Each of them is one protected piece
  *  without the white space beside it: that belongs to the line ends encodeInline puts around a formula, so what is typed there stays text. */
 function readAround(s: string, m: string, to: number, rules: Rules): Inline | null {
-  const out: Inline = { nodes: [], n: "", pieces: [] }, cuts: { from: number; end: number; kind: "formula" | "blank" | "space" }[] = [], raw = wordSchema.nodes.raw;
+  const out: Inline = { nodes: [], n: "", pieces: [] }, cuts: { from: number; end: number; kind: "formula" | "table" | "blank" | "space" }[] = [], raw = wordSchema.nodes.raw;
   BETWEEN.lastIndex = 0;
   for (let t = BETWEEN.exec(m); t && t.index < to; t = BETWEEN.exec(m)) {
     const from = t.index, end = from + t[0].length, rows = /^(?:align|gather)/u.test(t[3] ?? ""), body = t[1] ?? t[2] ?? (rows ? t[4].replace(/\\\\/gu, " ") : t[4]);
     if (t[5]) { if (end > to || FLOATED.test(t[0].slice(8))) return null; cuts.push({ from, end, kind: "formula" }); }
-    else if (body !== undefined) {
+    else if (t[6] || t[7]) {
+      if (end > to || (t[0].match(/\\begin(?![A-Za-z@])/gu) ?? []).length > (t[6] ? 1 : 2)) return null;
+      // Among the words of a paragraph it is one of them; alone in it, it stands between blank lines, which are pieces themselves.
+      const last = cuts[cuts.length - 1];
+      if (t[7]) cuts.push({ from, end, kind: "formula" });
+      else if (last?.kind === "blank" && last.end === from && /^[ \t]*(?:\n[ \t]*\n|\s*$)/u.test(m.slice(end, to))) cuts.push({ from, end, kind: "table" });
+      else BETWEEN.lastIndex = from + 6;
+    } else if (body !== undefined) {
       if (end > to || !body.trim() || /\n[ \t]*\n|\\\[|\$\$|\\(?:begin\{(?:equation|displaymath|align\*?\}|gather\*?\})|tag(?![A-Za-z@]))/u.test(body) || !/^(?:align|gather)$/u.test(t[3] ?? "") && (/\\(?:nonumber|notag)(?![A-Za-z@])/u.test(body) || t[3] !== "equation" && body.includes("\\label"))) return null;
       cuts.push({ from, end, kind: "formula" });
     } else if (t[0][0] !== "\\") cuts.push({ from, end, kind: t[0].split("\n").slice(1, -1).some(line => !line.trim()) ? "blank" : "space" });
@@ -560,13 +567,13 @@ function readAround(s: string, m: string, to: number, rules: Rules): Inline | nu
       last = "text";
     }
     if (kind === "end") return last === "text" || last === "formula" ? { ...out, n: solid(out.n) } : null;
-    if (kind === "formula") {
-      if (last === "text" || last === "formula") line("");
+    if (kind === "formula" || kind === "table") {
+      if (kind === "formula" && (last === "text" || last === "formula")) line("");
       out.nodes.push(raw.create({ source: s.slice(from, end) })); out.n += s.slice(from, end); for (let i = from; i < end; i++) out.pieces.push(s[i]);
     } else if (!last) return null;
     else if (kind === "space") line(s.slice(from, end));
     else { const first = s.indexOf("\n", from) + 1; out.nodes.push(raw.create({ source: BLANK_LINE })); out.n += BLANK_LINE; out.pieces.push(s.slice(from, first), s.slice(first, end)); }
-    at = end; last = kind;
+    at = end; last = kind === "table" ? "text" : kind;
   }
   return null;
 }

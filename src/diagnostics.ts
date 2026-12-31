@@ -122,39 +122,39 @@ const RULES: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^Undefined control sequence (\\[a-zA-Z@]+)/, (m) => {
     const pkg = PACKAGE_OF[m[1].slice(1)];
     return pkg
-      ? `${m[1]} comes from the ${pkg} package. Add \\usepackage{${pkg}} before \\begin{document}.`
-      : `LaTeX doesn't know ${m[1]}. Check the spelling, or load the package that defines it.`;
+      ? `Příkaz ${m[1]} patří k balíčku ${pkg}. Přidejte \\usepackage{${pkg}} před \\begin{document}.`
+      : `LaTeX příkaz ${m[1]} nezná. Zkontrolujte, jestli v něm není překlep, nebo přidejte balíček, ke kterému patří.`;
   }],
-  [/^Undefined control sequence/, () => "A command here isn't one LaTeX knows. Check its spelling, or load the package that defines it."],
-  [/^Missing \$ inserted/, () => "Something that only works in maths (^, _, \\alpha, …) is outside maths. Put it between $…$, or write \\_ or \\^{} for the characters themselves."],
-  [/^(Missing \} inserted|Extra \}|Too many \}'s|Missing \{ inserted|Extra \{)/, () => "The braces don't balance: a { has no matching }, or a } has no {."],
-  [/^Paragraph ended before (\\\S+?) was complete/, (m) => `The argument of ${m[1]} runs into a blank line, so its closing } is probably missing.`],
-  [/^Runaway argument/, () => "An argument never ends: a closing } is probably missing."],
+  [/^Undefined control sequence/, () => "LaTeX některý příkaz na tomto místě nezná. Zkontrolujte, jestli v něm není překlep, nebo přidejte balíček, ke kterému patří."],
+  [/^Missing \$ inserted/, () => "Něco, co funguje jen ve vzorci (^, _, \\alpha…), je mimo vzorec. Dejte to mezi $…$. Samotné znaky napíšete jako \\_ a \\^{}."],
+  [/^(Missing \} inserted|Extra \}|Too many \}'s|Missing \{ inserted|Extra \{)/, () => "Složené závorky nesedí: některé { chybí } k páru, nebo je někde } navíc."],
+  [/^Paragraph ended before (\\\S+?) was complete/, (m) => `Text v příkazu ${m[1]} narazil na prázdný řádek, takže nejspíš chybí uzavírací }.`],
+  [/^Runaway argument/, () => "Text v některém příkazu nikde nekončí: nejspíš chybí uzavírací }."],
   [/^File ended while scanning use of (\\[^\s.]+)/, (m) => /^\\(tikz|pgf)/.test(m[1])
-    ? "A ( in a TikZ path has no matching ), so TikZ read on to the end of the file."
-    : `The argument of ${m[1]} never ends: a closing } is probably missing.`],
+    ? "V kresbě TikZ chybí k závorce ( její ), takže TikZ četl až do konce souboru."
+    : `Text v příkazu ${m[1]} nikde nekončí: nejspíš chybí uzavírací }.`],
   [/^File [`'](.+?)' not found/, (m) => /\.(sty|cls)$/.test(m[1])
-    ? `The package ${m[1].replace(/\.\w+$/, "")} isn't installed. Tectonic fetches packages by itself; with TeX Live, run tlmgr install ${m[1].replace(/\.\w+$/, "")}.`
-    : `There's no file called ${m[1]}. Check the name and the folder it's in.`],
+    ? `Balíček ${m[1].replace(/\.\w+$/, "")} na tomto počítači není. V TeX Live ho doinstalujete příkazem tlmgr install ${m[1].replace(/\.\w+$/, "")}, Tectonic si balíčky stahuje sám.`
+    : `Soubor ${m[1]} tu není. Zkontrolujte jeho název a složku, ve které leží.`],
   [/^Environment (\S+) undefined/, (m) => ENV_PACKAGE[m[1]]
-    ? `The ${m[1]} environment comes from the ${ENV_PACKAGE[m[1]]} package. Add \\usepackage{${ENV_PACKAGE[m[1]]}}.`
-    : `There's no environment called ${m[1]}. Check the spelling, or load the package that defines it.`],
-  [/^\\begin\{(\S+?)\} on input line \d+ ended by \\end\{(\S+?)\}/, (m) => `\\begin{${m[1]}} is closed by \\end{${m[2]}}. The two names must match, and environments must close in the order they opened.`],
-  [/^Misplaced alignment tab character &/, () => "An & outside a table or an align environment. To print an ampersand, write \\&."],
-  [/^Double (superscript|subscript)/, (m) => `Two ${m[1] === "superscript" ? "^" : "_"} in a row. Group them with braces, as in ${m[1] === "superscript" ? "x^{ab}" : "x_{i_j}"}.`],
-  [/Lonely \\item|perhaps a missing \\item/, () => "\\item belongs inside itemize, enumerate or description, and text inside a list must come after an \\item."],
-  [/^There's no line here to end/, () => "A \\\\ where no line has started yet, often after a blank line. Remove it; for extra space use \\vspace{…}."],
-  [/^Missing number, treated as zero/, () => "A command expected a number or a length here (like 2cm) and got something else."],
-  [/^Illegal unit of measure/, () => "A length needs a unit: 2cm, 10pt, 0.5\\linewidth."],
-  [/^Missing \\begin\{document\}/, () => "Text before \\begin{document}: only settings, \\usepackage and definitions go there."],
-  [/^Can be used only in preamble/, () => "This command must come before \\begin{document}."],
-  [/^Option clash for package (\S+)/, (m) => `${m[1]} is loaded twice with different options. Load it once, with all the options together.`],
-  [/^Command (\\\S+) already defined/, (m) => `${m[1]} already exists. Use \\renewcommand to change it, or choose another name.`],
-  [/^Citation [`'](\S+?)'.*undefined/, (m) => `No bibliography entry has the key ${m[1]}. Add it to the .bib (References panel) or correct the key.`],
-  [/^Reference [`'](\S+?)'.*undefined/, (m) => `Nothing has \\label{${m[1]}}. Check the name; a label added just now needs one more compile.`],
-  [/^Label [`'](\S+?)' multiply defined/, (m) => `\\label{${m[1]}} is used in two places. Each label must be unique.`],
-  [/^Float\(s\) lost/, () => "A figure or table is inside something that can't hold one (a minipage or a box)."],
-  [/^Not in outer par mode/, () => "A figure or table is inside a box or another float. Move it out."],
+    ? `Prostředí ${m[1]} patří k balíčku ${ENV_PACKAGE[m[1]]}. Přidejte \\usepackage{${ENV_PACKAGE[m[1]]}} před \\begin{document}.`
+    : `LaTeX prostředí ${m[1]} nezná. Zkontrolujte, jestli v názvu není překlep, nebo přidejte balíček, ke kterému patří.`],
+  [/^\\begin\{(\S+?)\} on input line \d+ ended by \\end\{(\S+?)\}/, (m) => `\\begin{${m[1]}} uzavírá \\end{${m[2]}}. Oba názvy musí být stejné a prostředí se zavírají v opačném pořadí, než se otevřela.`],
+  [/^Misplaced alignment tab character &/, () => "Znak & je mimo tabulku nebo zarovnané rovnice. Jako obyčejný znak ho napíšete \\&."],
+  [/^Double (superscript|subscript)/, (m) => `Dva znaky ${m[1] === "superscript" ? "^" : "_"} hned za sebou. Spojte je složenými závorkami, třeba ${m[1] === "superscript" ? "x^{ab}" : "x_{i_j}"}.`],
+  [/Lonely \\item|perhaps a missing \\item/, () => "\\item patří dovnitř seznamu (itemize, enumerate, description) a text v seznamu musí začínat za \\item."],
+  [/^There's no line here to end/, () => "\\\\ stojí tam, kde ještě žádný řádek nezačal, často za prázdným řádkem. Smažte ho. Větší mezeru uděláte příkazem \\vspace{…}."],
+  [/^Missing number, treated as zero/, () => "Příkaz tady čekal číslo nebo délku (třeba 2cm) a našel něco jiného."],
+  [/^Illegal unit of measure/, () => "Délka musí mít jednotku: 2cm, 10pt, 0.5\\linewidth."],
+  [/^Missing \\begin\{document\}/, () => "Před \\begin{document} je text. Patří tam jen nastavení, \\usepackage a definice příkazů."],
+  [/^Can be used only in preamble/, () => "Tento příkaz musí být před \\begin{document}."],
+  [/^Option clash for package (\S+)/, (m) => `Balíček ${m[1].replace(/\.$/, "")} se načítá dvakrát s různými volbami. Načtěte ho jednou se všemi volbami najednou.`],
+  [/^Command (\\\S+) already defined/, (m) => `Příkaz ${m[1]} už existuje. Změníte ho přes \\renewcommand, nebo zvolte jiný název.`],
+  [/^Citation [`'](\S+?)'.*undefined/, (m) => `V seznamu literatury není zdroj s klíčem ${m[1]}. Přidejte ho mezi zdroje, nebo opravte klíč.`],
+  [/^Reference [`'](\S+?)'.*undefined/, (m) => `Nikde není \\label{${m[1]}}. Zkontrolujte název. Pokud jste ho přidali právě teď, přeložte práci ještě jednou.`],
+  [/^Label [`'](\S+?)' multiply defined/, (m) => `\\label{${m[1]}} je v práci dvakrát. Každý název smí být jen jednou.`],
+  [/^Float\(s\) lost/, () => "Obrázek nebo tabulka je uvnitř něčeho, kde být nemůže (minipage nebo rámeček)."],
+  [/^Not in outer par mode/, () => "Obrázek nebo tabulka je uvnitř rámečku nebo jiného obrázku. Přesuňte ho ven."],
 ];
 
 const BRACES = /^(Missing \} inserted|Extra \}|Too many \}'s|Missing \{ inserted|Extra \{|Runaway argument|Paragraph ended before|File ended while scanning)/;
@@ -189,7 +189,7 @@ export function explain(problems: Problem[], source?: (file: string) => string |
     if (BRACES.test(p.message) && p.line && source) {
       const text = source(p.file);
       const at = text ? unclosedBrace(text, p.line) : null;
-      if (at && at !== p.line) p.hint = `${p.hint ?? ""} The { that is still open is on line ${at}.`.trim();
+      if (at && at !== p.line) p.hint = `${p.hint ?? ""} Závorka {, která zůstala otevřená, je na řádku ${at}.`.trim();
     }
   }
   return problems;

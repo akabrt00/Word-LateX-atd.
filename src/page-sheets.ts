@@ -538,7 +538,7 @@ function build(look: Look): Flow | null {
     const role: FlowRole = heading ? { role: "heading", level: 1 } : formula ? { role: "formula", short: shortFormula(index) } : line ? { role: part.env === "Citát" || part.env === "Na střed" ? "item" : "paragraph" } : { role: "float" }, { stretch, shrink, penalty } = glueOf(role, above, template), give = giveAt(index);
     const notes = heading ? [] : noteMarks(part.card).map(noteText), h = look.headings[1], rise = heading ? baselineIn(h.size, h.line) : bare ? bare.rise : part.picture ? part.picture.height : formula ? tall / PX - look.body.line + baselineIn(look.body.size, look.body.line) : 0;
     // A picture that opens a page is one TeX put to the top: what follows stands 32 pt under it.
-    const float = role.role === "float", [over, below] = LOW[!part.card.querySelector("table") ? "figure" : part.card.querySelector(".lab-cap~*:is(table,:has(table))") && !part.card.classList.contains("pdf-below") ? part.card.querySelector(".pdf-heavy-bottom") ? "rules" : "over" : "under"];
+    const float = role.role === "float", [over, below] = LOW[!part.card.querySelector("table") ? part.card.classList.contains("pdf-cap-over") ? "over" : "figure" : part.card.querySelector(".lab-cap~*:is(table,:has(table))") && !part.card.classList.contains("pdf-below") ? part.card.querySelector(".pdf-heavy-bottom") ? "rules" : "over" : "under"];
     // Two pictures in a row: the depth of the text above the first one is still what misses under the second one.
     const long = float && !front ? longOf(part.card) : null, lift = (above: FlowRole | null, low: number) => long && above?.role === "heading" ? look.id === "thesis" ? 0 : low : overFloat(above, low, over, look);
     const more = float ? lift(above, above?.role === "float" ? sunk : low) - (above?.role === "formula" && parts[visibleAbove(index)]?.kind === "equation" ? .67 : 0) : formula && !tabled ? shift + (above?.role === "float" && boxedFormula(index) ? low - 2.33 : 0) : 0, held = float && heldFloat(part);
@@ -607,7 +607,7 @@ function noteAbove(flow: Flow, text: string) {
 /** Where the box of TeX begins and ends beside the card: \@makecaption puts its space above a caption that opens the box, and what the letters of
  *  the last line do not reach is not in the box. */
 function boxOfFloat(card: HTMLElement, look: Look): { lead: number; trail: number } {
-  const { size, line, strut, font } = look.captions, rise = baselineIn(size, line), text = captionOf(card), over = !card.classList.contains("pdf-below") && !!card.querySelector(".lab-cap:not(.lab-cap-part)~*:is(.lab-table,.lab-foreign-table,:has(table))"), under = !over && !!card.querySelector(".lab-cap:not(.lab-cap-part)");
+  const { size, line, strut, font } = look.captions, rise = baselineIn(size, line), text = captionOf(card), over = card.classList.contains("pdf-cap-over") || !card.classList.contains("pdf-below") && !!card.querySelector(".lab-cap:not(.lab-cap-part)~*:is(.lab-table,.lab-foreign-table,:has(table))"), under = !over && !!card.querySelector(".lab-cap:not(.lab-cap-part)");
   // The caption package leaves no space above a caption that stands above its table.
   const lead = over ? (strut ? .7 * line : 10 + highOf(text + "T1:", font, size)) - rise : 0;
   return { lead, trail: under ? (strut ? .3 * line : /[gjpqyýQ,;()]/u.test(text) ? 2.33 : 0) - (line - rise) : 0 };

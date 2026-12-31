@@ -96,6 +96,22 @@ test('a figure or a table inside an item is a piece of its own, the text behind 
   const locked=F.replace('\\centering','\\centering % na střed');
   assert.deepEqual(shape(texts(read('\\begin{itemize}\n  \\item x\n  '+locked+'\n  y\n\\end{itemize}'))[0].model.firstChild.firstChild).length,2);
 }));
+test('a table without a float in a paragraph of its own is a piece of an item, the text around it stays text',()=>paper(()=>{
+  const T='\\begin{tabular}{lr}\n  \\toprule\n  Vzorek & Hodnota \\\\\n  A & 1{,}5\\,\\% \\\\\n  \\bottomrule\n  \\end{tabular}', C='\\begin{center}\n  \\small\n  '+T+'\n  \\end{center}';
+  const p=read('\\begin{itemize}\n  \\item první:\n\n  '+T+'\n\n  text pod ní\n  \\item druhá:\n  '+C+'\n  za ní\n  \\item třetí:\n\n  '+C+'\n\\end{itemize}');exact(p.source,p);
+  const list=texts(p)[0].model.firstChild;
+  assert.deepEqual(shape(list.child(0)),['první:','\n\n',T,'\n\n','text pod ní']);
+  assert.deepEqual(shape(list.child(1)),['druhá:',C,'za ní']);
+  assert.deepEqual(shape(list.child(2)),['třetí:','\n\n',C]);
+  for(const [a,b] of [['první','prvá'],['pod ní','pod tabulkou'],['druhá','jiná'],['za ní','potom'],['třetí','poslední']])assert.equal(edit(p.source,p,0,replace(a,b)).source,p.source.replace(a,b),a);
+  const at=find(texts(p)[0].model,'text pod');
+  assert.equal(live(p.source).at(at).type('a ').back(2).source.replace(/\s+/gu,' '),p.source.replace(/\s+/gu,' '));
+  // In a line of the text, or in a center with something else, it is what it was.
+  const one=text=>{const q=read('\\begin{itemize}\n  \\item '+text+'\n\\end{itemize}');exact(q.source,q);return shape(texts(q)[0].model.firstChild.firstChild);};
+  for(const other of ['vedle '+T+' dál','slovo\n  '+T+'\n  dál'])assert.ok(!one(other).includes('\n\n')&&!one(other).some(x=>x===C),other);
+  const W='\\begin{center}\n  Nadpis '+T+'\n  \\end{center}';
+  assert.ok(!one('x\n  '+W+'\n  y').includes(W));
+}));
 test('formulas with an escaped percent sign are formulas in an item too',()=>paper(()=>{
   for(const f of ['\\[ \\eta = 100\\,\\% \\]','$$ \\eta = 100\\,\\% $$','\\begin{equation} \\eta = 100\\,\\% \\end{equation}'])
     assert.deepEqual(shape(texts(read('\\begin{itemize}\n  \\item účinnost\n  '+f+'\n  konec\n\\end{itemize}'))[0].model.firstChild.firstChild),['účinnost',f,'konec']);

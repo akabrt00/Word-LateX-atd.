@@ -168,7 +168,7 @@ function besideFormula(view:EditorView,getPos:()=>number|undefined,dom:HTMLEleme
 /** Such a formula, a picture, or the locked rest of an item: too much to lose by one letter. */
 const isLarge=(node:Node|null|undefined):node is Node=>node?.type===wordSchema.nodes.raw&&(isDisplayed(node.attrs.source)||isPicture(node.attrs.source)||node.attrs.source.includes("\n"));
 const isPicture=(source:string)=>/^\\includegraphics(?![A-Za-z@])/u.test(source);
-const largeName=(source:string)=>isPicture(source)||source.startsWith("\\begin{figure")?"Obrázek":isDisplayed(source)&&!source.startsWith("\\begin{table")?"Vzorec":"";
+const largeName=(source:string)=>isPicture(source)||source.startsWith("\\begin{figure")?"Obrázek":isDisplayed(source)&&!/^\\begin\{(?:table|center)/u.test(source)?"Vzorec":"";
 
 /** WORD-MAIN-001: what was last cut or copied here, so that a moved sentence keeps its citations, notes and formulas,
  *  and also its comments, tracked changes, item labels and spaces at the edges.

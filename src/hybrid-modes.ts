@@ -33,7 +33,7 @@ import { labelOk, type RefForm } from "./word-labels";
 import type { CiteClick, RefClick } from "./word-edit";
 import { Fragment, type Node as PMNode } from "prosemirror-model";
 import { rawPresentation } from "./word-raw";
-import { NodeSelection, TextSelection, type Selection } from "prosemirror-state";
+import { NodeSelection, TextSelection, Selection } from "prosemirror-state";
 import { acceptAllEdits, changesSetup, graphicsSetup, preambleTexts, reviewId } from "./word-review";
 import { commentTr, resolveReview, reviewAt } from "./word-review-edit";
 import { initWordReview } from "./word-review-ui";
@@ -430,7 +430,7 @@ export function initHybridModes() {
   }
   // WORD-FILES-002: a selection by the mouse over parts of more files. Text can be edited only in one file, so while
   // such a selection is there nothing on the page is editable; it can be copied, and the first key or click ends it.
-  let dragged=false, pressed:{x:number;y:number;card:Element|null;node:Node;offset:number}|null=null, pageSelect:{cells:[HTMLElement,string][]}|null=null;
+  let dragged=false, pressed:{x:number;y:number;card:Element|null;node:Node;offset:number}|null=null, pageSelect:{cells:[HTMLElement,string][];back?:WordBlock}|null=null;
   const cardAt=(node:Node|null)=>(node instanceof Element?node:node?.parentElement)?.closest("#lab-blocks>.lab-object")??null;
   const pointAt=(x:number,y:number)=>{
     const p=document.caretPositionFromPoint?.(x,y);
@@ -439,19 +439,22 @@ export function initHybridModes() {
     return r?{node:r.startContainer,offset:r.startOffset}:null;
   };
   const fileOf=(card:Element|null)=>card instanceof HTMLElement?card.dataset.file??labDocument()?.rel:null;
-  function startPageSelect(){
+  /** `back`: the text Ctrl+A was pressed in, the caret returns there. */
+  function startPageSelect(back?:WordBlock){
     for(const word of editors.values())word.editor.setProps({editable:()=>false});
     // Every other editable place (cells of tables, plaintext-only ones too), with the value it had.
     const cells:[HTMLElement,string][]=[...blocks.querySelectorAll<HTMLElement>("[contenteditable]:not([contenteditable=false])")].map(cell=>[cell,cell.contentEditable]);
     for(const [cell] of cells)cell.contentEditable="false";
-    pageSelect={cells};blocks.dataset.pageSelect="";
+    pageSelect={cells,back};blocks.dataset.pageSelect="";
   }
   function endPageSelect(collapse=false){
     if(!pageSelect)return;
     if(collapse){const s=getSelection();if(s?.focusNode)s.collapse(s.focusNode,s.focusOffset);}
     for(const word of editors.values())word.editor.setProps({editable:()=>true});
     for(const [cell,value] of pageSelect.cells)if(cell.isConnected)cell.contentEditable=value;
+    const {back}=pageSelect;
     pageSelect=null;delete blocks.dataset.pageSelect;
+    if(collapse&&back?.editor.dom.isConnected){const {state}=back.editor;back.editor.dispatch(state.tr.setSelection(TextSelection.near(state.selection.$head,-1)));back.editor.focus();}
   }
   blocks.addEventListener("pointerdown",e=>{
     // A right click keeps the selection, its menu may copy it.
@@ -489,17 +492,19 @@ export function initHybridModes() {
     e.clipboardData?.setData("text/plain",text.replace(/[ \t]+\n/gu,"\n").replace(/\n{3,}/gu,"\n\n").trim());
     note.textContent="Zkopírováno.";
   },true);
-  const onlyCopy="Výběr přes více souborů jde jen zkopírovat (Ctrl+C). Upravit jde text v jednom souboru.";
+  const onlyCopy=()=>pageSelect?.back?"Celou práci jde takhle jen zkopírovat (Ctrl+C). Smazat nebo přepsat ji jde po částech.":"Výběr přes více souborů jde jen zkopírovat (Ctrl+C). Upravit jde text v jednom souboru.";
+  const selectPage=()=>getSelection()?.setBaseAndExtent(blocks,0,blocks,blocks.childNodes.length);
   document.addEventListener("keydown",e=>{
     if(!pageSelect)return;
     // Typing in a field of a dialog or of the toolbar ends the selection and goes on as usual.
     if(!(e.target instanceof Node)||!(blocks.contains(e.target)||e.target===document.body||e.target===document.documentElement)){endPageSelect(true);return;}
     const command=e.ctrlKey||e.metaKey, key=e.key.toLowerCase();
+    if(command&&!e.altKey&&!e.shiftKey&&key==="a"){e.preventDefault();e.stopPropagation();selectPage();return;}
     if(command&&["c","insert"].includes(key)||["Control","Meta","Shift","Alt"].includes(e.key))return;
     const typed=!command&&!e.altKey&&(e.key.length===1||["Backspace","Delete","Enter","Tab"].includes(e.key));
     if(typed||command&&!e.altKey&&["x","v"].includes(key)||e.shiftKey&&!command&&["Delete","Insert"].includes(e.key)){
       e.preventDefault();e.stopPropagation();
-      note.textContent=onlyCopy;
+      note.textContent=onlyCopy();
       return;
     }
     // Arrows and other shortcuts: the selection ends at the place where the mouse left it.
@@ -510,18 +515,31 @@ export function initHybridModes() {
     if(!pageSelect||!(e.target instanceof Element)||blocks.contains(e.target))return;
     if(!e.target.closest("button,[role=button],[role=menuitem],select"))return;
     e.preventDefault();e.stopImmediatePropagation();
-    note.textContent=onlyCopy;
+    note.textContent=onlyCopy();
   },true);
   // Ctrl+A takes one text, up to the next picture, table or locked part: whoever knows Word would think it was the whole paper.
-  blocks.addEventListener("keydown",e=>{
+  // Pressed again it takes the whole paper, only to be copied: no single key may overwrite all of somebody's work.
+  const takesText=(e:KeyboardEvent)=>{
     const text=e.target instanceof Element&&!pageSelect?e.target.closest<HTMLElement>(".ProseMirror"):null, card=text&&!text.closest(".lab-cap-rich")?text.closest(".lab-object"):null;
-    if(!card||!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=="a")return;
-    if([...blocks.querySelectorAll<HTMLElement>(".lab-object")].some(c=>c!==card&&c.offsetHeight>0&&!c.contains(card)&&!card.contains(c)))note.textContent="Vybrán je jen text po nejbližší obrázek, tabulku nebo zamčenou část, ne celá práce.";
+    if(!card||!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=="a")return null;
+    return [...blocks.querySelectorAll<HTMLElement>(".lab-object")].some(c=>c!==card&&c.offsetHeight>0&&!c.contains(card)&&!card.contains(c))?text:null;
+  };
+  blocks.addEventListener("keydown",e=>{
+    const text=takesText(e), word=text&&[...editors.values()].find(w=>w.editor.dom===text);
+    if(!word)return;
+    const {selection,doc}=word.editor.state;
+    if(selection.empty||selection.from>Selection.atStart(doc).from||selection.to<Selection.atEnd(doc).to)return;
+    e.preventDefault();e.stopPropagation();
+    startPageSelect(word);selectPage();
+    note.textContent="Vybraná je celá práce. Zkopírujete ji klávesami Ctrl+C, šipkou výběr zrušíte.";
+  },true);
+  blocks.addEventListener("keydown",e=>{
+    if(takesText(e))note.textContent="Vybrán je jen text po nejbližší obrázek, tabulku nebo zamčenou část. Celou práci vyberete ke zkopírování, když stisknete Ctrl+A ještě jednou.";
   });
   for(const type of ["paste","cut","beforeinput"])document.addEventListener(type,e=>{
     if(!pageSelect||e.target instanceof Node&&!blocks.contains(e.target)&&e.target!==document.body)return;
     e.preventDefault();e.stopImmediatePropagation();
-    note.textContent=onlyCopy;
+    note.textContent=onlyCopy();
   },true);
   const paperNote=document.createElement("span");
   paperNote.id="lab-paper-share";paperNote.hidden=true;
