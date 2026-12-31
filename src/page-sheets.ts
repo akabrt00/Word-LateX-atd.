@@ -12,7 +12,7 @@ import type { Mapping } from "prosemirror-transform";
 import { root } from "./core";
 import { familyOfFont, fontOf, type Look } from "./pdf-look";
 import { baselineIn } from "./pdf-look";
-import { arrange, type Arranged, blockLines, glueOf, listLines, type FloatItem, type FloatSlot, type FlowRole, type PdfLine } from "./page-flow";
+import { arrange, type Arranged, blockLines, glueOf, listLines, type FloatFound, type FloatItem, type FloatSlot, type FlowRole, type PdfLine } from "./page-flow";
 import type { SizeName } from "./page-locked";
 import { keptAbove, longPieces, partHeight, type LongTable, type TablePart, type TablePiece } from "./page-tables";
 import { bareBox, CLEARS, crash, behindNotes, gapOf, giveAt, guarded, insetHigh, isShown, listPages, lookBlocks, lookSize, drawNote, lookPaper, lookParts, lookTitles, longTable, noteLines, noteMarks, noteOf, noteText, pageLookNow, sheets as hooks, shortFormula, SIZE_LINES, SIZES, spacePart, undrawNote, type Made, type PagePart, type Spaced } from "./page-look";
@@ -298,7 +298,7 @@ function chunkOf(block: { node: PMNode; lines?: Map<number, Spaced> }, single: n
         const row: Row = { kind: "line", before: apart ?? (i ? 0 : before), height: tall / PX, tall, rise: rise + up / PX, depth: line - rise, low: lowOf(node, from, end, look) * face.size / size, ...higher ? { ascent: highOf(node.textBetween(from, Math.min(end, node.content.size)), face.font, face.size) } : {}, ...inset ? { ascent: inset } : {}, first: i === begin, last: i === count - 1 || lines[i + 1]?.apart !== undefined, ...lines[i]?.hyphen ? { hyphen: true } : {} };
         // A formula on lines of its own; no page ends above it. The empty line over one that begins a text is the first of a page then.
         const shown = lines[i]?.shown, over = lines[i - 1]?.shown;
-        if (shown) Object.assign(row, { tall: cut(shown.up) + cut(shown.height), height: shown.up + shown.height, rise: shown.empty ?? shown.up + shown.rise, depth: shown.height - shown.rise, low: shown.height - shown.rise, ...shown.give ? { ascent: shown.rise, table: lettersOf([...shown.give.cells.querySelectorAll("td,th")].map(shownIn).join("")) } : {} });
+        if (shown) Object.assign(row, { tall: cut(shown.up) + cut(shown.height), height: shown.up + shown.height, rise: shown.empty ?? shown.up + shown.rise, depth: shown.height - shown.rise, low: shown.height - shown.rise, ...shown.give ? { ascent: shown.rise, table: [...shown.give.cells.querySelectorAll("tr")].map(row => [...row.querySelectorAll("td,th")].map(shownIn).join(" ")).join("\n") } : { formula: true } });
         if (shown || over) Object.assign(row, { before: (over ? over.under : row.before) + (over && apart || 0), stretch: 3, shrink: (shown && !shown.short ? 7 : 0) + (over ? over.short ? 3 : 7 : 0), penalty: over ? 0 : 10000 });
         // Around a table it is the space of a paragraph or of center, where a page may end.
         const give = [shown?.give && (shown.give.above ?? [0, 0]), over?.give && (over.give.under ?? [0, 0])], centred = shown?.give?.above || over?.give?.under;
@@ -1300,13 +1300,90 @@ function tailAbove({ entries, rows }: Flow, entry: number, page: PaperText[numbe
   const over = entries[entry - 1], n = (over?.starts.length ?? 1) - 1, row = over && rows[over.row + n], y = page.lines.map(l => l.y * 72.27 / 72 - look.page.top).find(y => y > 0) ?? 0;
   return n && row.penalty === -51 && !row.tall && !rows[entries[entry].row].forced && y > 30 && y < 60 ? n : 0;
 }
-const lettersOf = (text: string) => text.normalize("NFC").replace(/[^\p{L}\d]/gu, "").toLowerCase();
-/** A table in an item has no text of its own in the entries: when the page begins with one that stands right above the start found, the page begins there. */
-function tableAbove<T extends { entry: number; line: number }>({ entries, rows, entryOf }: Flow, start: T, own: string, page: PaperText[number], look: Look): T {
-  const first = lettersOf(page.lines.find(l => l.y * 72.27 / 72 > look.page.top)?.text ?? ""), row = entries[start.entry].row + start.line;
-  // The line is that of the start itself, whatever stands in the table.
-  if (lettersOf(own).startsWith(first)) return start;
-  for (let up = row - 1; up >= 0 && rows[up].table !== undefined; up--) if (rows[up].table!.includes(first)) return { ...start, entry: entryOf[up], line: up - entries[entryOf[up]].row };
+/** Words by their letters and digits: a letter of a formula is any letter, and an accent the PDF has beside its letter is none. What stands in brackets is left out: a citation has its key here and its number in the PDF. */
+const signsOf = (text: string) => text.replace(/\[[^[\]]*\]/gu, " ").normalize("NFKD").replace(/[\p{M}\p{Lm}\u00ad]/gu, "").toLowerCase().split(/[^\p{L}\d]+/u).filter(Boolean);
+const lettersOf = (text: string) => signsOf(text).join("").replace(/\d/g, "");
+/** How many letters and digits two texts do not have in common, in whatever order they stand. */
+function unlike(a: string, b: string): number {
+  const count = new Map<string, number>();
+  for (const c of a) count.set(c, (count.get(c) ?? 0) + 1);
+  for (const c of b) count.set(c, (count.get(c) ?? 0) - 1);
+  return sum([...count.values()].map(Math.abs));
+}
+/** The first of the lines right above line `to` that are the rows of this table, or -1. A cell of more lines, a divided word and a formula mix the order of its words, so only their number is compared. */
+function tableIn(lines: readonly string[], to: number, table: string): number {
+  const words = signsOf(table), want = words.join(""), seen = new Set<string>();
+  let have = "", best = -1, least = .3 * want.length;
+  for (let from = to - 1; from >= 0 && have.length <= 1.5 * want.length; from--) {
+    const own = signsOf(lines[from]);
+    have += own.join(""); own.forEach(w => seen.add(w));
+    const off = unlike(have, want), there = words.filter(w => seen.has(w) || [...w].some((_, i) => i && seen.has(w.slice(0, i)) && seen.has(w.slice(i))));
+    if (off <= least && (best < 0 || off < least) && there.join("").length >= .5 * want.length) { least = off; best = from; }
+  }
+  return best;
+}
+/** The first of the tables in items right above this row, itself one of them, that stand on a page of the PDF above line `at`, or -1. `floats`: the figures and tables found on that page;
+ *  TeX may have put them away from their place, so those between the table and the row are left out and lines may stand under the table (`loose`), and those on top have their words above it. */
+function tablesOver({ entries, rows, entryOf }: Flow, row: number, lines: readonly string[], at: number, floats: readonly FloatFound[], loose = false): number {
+  const over = signsOf(lines.slice(0, at).join(" ")).join("");
+  let to = at, said = signsOf(floats.filter(f => f.slot === "top" || f.slot === "page").map(f => entries[f.block].text).join(" ")).join(""), first = -1;
+  for (; row >= 0; row--) {
+    const { table } = rows[row];
+    if (table === undefined) { if (!floats.some(f => f.block === entryOf[row])) break; loose = true; continue; }
+    // Every table is one more explanation of what stands above the line; one that explains nothing stands on the page before.
+    const words = signsOf(table).join(""), more = said + words;
+    // Anywhere on a page a letter or two are found by chance.
+    if (loose && words.length < 4) break;
+    let from = tableIn(lines, to, table);
+    while (loose && from < 0 && to > 1) from = tableIn(lines, --to, table);
+    if (from < 0 || more !== said && unlike(over, more) >= unlike(over, said)) break;
+    to = from; said = more; first = row;
+  }
+  return first;
+}
+const textLines = (page: PaperText[number], look: Look) => page.lines.filter(l => l.y * 72.27 / 72 > look.page.top && l.y * 72.27 / 72 < look.page.top + look.page.textHeight + 12).map(l => l.text);
+/** A table in an item has no text of its own in the entries, so the page begins with the first text the entries have, that of `block` from `offset` on.
+ *  The tables right above that text stand on the page when their words are right above the text there as well. */
+function tableAbove<T extends { entry: number; line: number }>(then: Flow, start: T, block: number, offset: number, page: PaperText[number], look: Look, floats: readonly FloatFound[]): T {
+  const found = tableByText(then, start, block, offset, page, look, floats);
+  if (found !== start) return found;
+  // A formula in the text or a citation in a cell has other letters in the PDF. The first line of the page, mostly the head of the table, still tells.
+  const { entries, rows, entryOf } = then, lines = textLines(page, look), first = signsOf(lines[0] ?? "").join("");
+  if (!first || signsOf(entries[block]?.text.slice(offset) ?? "").join("").startsWith(first)) return start;
+  let up = entries[start.entry].row + start.line - 1;
+  const under = up;
+  while (up >= 0 && rows[up].formula) up--;
+  // The first line may be that of a figure on top or the numerator of a formula, a word many a table has. So it must be the whole head of the table, or the rows of the table must be there.
+  const strict = up < under || floats.some(f => f.slot === "top"), isHead = (table: string) => signsOf(table.split("\n")[0]).join("") === first;
+  for (; up >= 0 && rows[up].table !== undefined; up--) if (signsOf(rows[up].table!).join("").includes(first) && (!strict && isHead(rows[up].table!) || lines.some((_, i) => tableIn(lines, i + 1, rows[up].table!) === 0))) return { ...start, entry: entryOf[up], line: up - entries[entryOf[up]].row };
+  return start;
+}
+function tableByText<T extends { entry: number; line: number }>(then: Flow, start: T, block: number, offset: number, page: PaperText[number], look: Look, floats: readonly FloatFound[]): T {
+  const { entries, rows, entryOf } = then, under = entries[start.entry].row + start.line - 1;
+  // A formula between the table and the text has other letters in the PDF; the lines it takes there are passed over.
+  let up = under;
+  while (up >= 0 && rows[up].formula) up--;
+  let near = up;
+  while (near >= 0 && floats.some(f => f.block === entryOf[near])) near--;
+  if (rows[near]?.table === undefined) return start;
+  // A figure found first may stand on top of the page and the table under it, so the text under both tells.
+  const from = block;
+  while (floats.some(f => f.block === block)) { block++; offset = 0; }
+  const lines = textLines(page, look), own = lettersOf(entries[block]?.text.slice(offset) ?? "");
+  // Where the text goes on for the longest while as it does here. Its first line may have a number of the item or a formula before its first words.
+  let text = own;
+  for (let i = block + 1; i < entries.length && text.length < 60; i++) text += lettersOf(entries[i].text);
+  const follows = lines.map((line, i) => {
+    const there = lettersOf(lines.slice(i, i + 12).join(" ")), skip = there.slice(0, lettersOf(line).length).indexOf(text.slice(0, Math.min(6, own.length || 6)));
+    let n = 0;
+    while (skip >= 0 && n < 60 && n < text.length && there[skip + n] === text[n]) n++;
+    return n;
+  }), most = Math.max(0, ...follows);
+  if (most < Math.min(3, own.length || 3)) return start;
+  for (let at = 1; at < lines.length; at++) if (follows[at] === most) {
+    const first = tablesOver(then, up, lines, at, floats, block > from || up < under);
+    if (first >= 0) return { ...start, entry: entryOf[first], line: first - entries[entryOf[first]].row };
+  }
   return start;
 }
 /** Finds the pages of the PDF in the text; the text may change meanwhile, what still holds is decided when the answer comes. */
@@ -1327,6 +1404,7 @@ async function compare() {
   const { match, same } = answer, parts = lookParts();
   differs = !same; compared = true;
   pdfPages = text.length;
+  const onPage = (page: number) => (match.floats ?? []).filter(f => f.page === page);
   const keep = holdPlace(), begun = match.starts.map(s => {
     const e = then.entries[s.block], places = e.places, at = [...places].reverse().find(([from]) => from <= s.offset), offset = at ? at[1] + s.offset - at[0] : 0;
     let line = 0;
@@ -1334,10 +1412,24 @@ async function compare() {
     // A page that begins deep in a card that cannot be divided (a locked paragraph) begins under it here.
     const under = e.starts.length < 2 && !places.length && e.text && s.offset > e.text.length / 2 && s.block + 1 < then.entries.length;
     const first = under ? s.block + 1 : s.block, tail = line && !under ? 0 : tailAbove(then, first, text[s.page - 1], look);
-    return tail ? { page: s.page, entry: first - 1, line: tail } : tableAbove(then, { page: s.page, entry: under ? s.block + 1 : line ? s.block : openedBy(then, s.block, text[s.page - 1], look), line }, e.text.slice(s.offset), text[s.page - 1], look);
+    return tail ? { page: s.page, entry: first - 1, line: tail } : tableAbove(then, { page: s.page, entry: under ? s.block + 1 : line ? s.block : openedBy(then, s.block, text[s.page - 1], look), line }, s.block, s.offset, text[s.page - 1], look, onPage(s.page));
   });
+  // A page with nothing but such tables has no text to begin with: they are the last ones above the next page that has.
+  const rowAt = (s?: typeof begun[number]) => s ? then.entries[s.entry].row + s.line : then.rows.length;
+  for (const page of [...match.unmatched].reverse()) {
+    const next = begun.findIndex(s => s.page > page), at = next < 0 ? begun.length : next, lines = textLines(text[page - 1], look);
+    const first = begun.length ? tablesOver(then, rowAt(begun[at]) - 1, lines, lines.length, onPage(page), true) : -1;
+    if (first >= 0 && (!at || first > rowAt(begun[at - 1]))) begun.splice(at, 0, { page, entry: then.entryOf[first], line: first - then.entries[then.entryOf[first]].row });
+  }
   knownIn = then.entries;
-  floated = (match.floats ?? []).map(f => ({ entry: f.block, page: f.page, slot: f.slot, later: f.later, name: names.get(f.block) }));
+  // Counted from the text above the float; a table in an item under that text is nearer.
+  const laterOf = (f: FloatFound) => {
+    let row = then.entries[f.block].row - 1;
+    while (row >= 0 && match.floats!.some(g => g.block === then.entryOf[row])) row--;
+    const over = then.rows[row]?.table === undefined ? undefined : [...begun].reverse().find(s => rowAt(s) <= row);
+    return over ? Math.min(f.later, Math.max(0, f.page - over.page)) : f.later;
+  };
+  floated = (match.floats ?? []).map(f => ({ entry: f.block, page: f.page, slot: f.slot, later: laterOf(f), name: names.get(f.block) }));
   // A page begins with the figure that stands on top of it and in the text right above its first line.
   for (const f of [...floated].reverse()) if (f.slot === "top") { const s = begun.find(s => s.page === f.page); if (s && !s.line && s.entry === f.entry + 1) s.entry = f.entry; }
   pictures = new Map(); joinedPictures = new Map();

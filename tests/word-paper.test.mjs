@@ -112,6 +112,20 @@ test('a table without a float in a paragraph of its own is a piece of an item, t
   const W='\\begin{center}\n  Nadpis '+T+'\n  \\end{center}';
   assert.ok(!one('x\n  '+W+'\n  y').includes(W));
 }));
+test('what is written beside a table of an item is a paragraph of its own, also when the item begins with the table',()=>paper(()=>{
+  const T='\\begin{tabular}{lr}\n  A & 1 \\\\\n  \\end{tabular}', ONE='\\begin{tabular}{ll}a & b\\\\c & d\\end{tabular}', blank=()=>wordSchema.nodes.raw.create({source:'\n\n'});
+  const one=text=>{const q=read('\\begin{itemize}\n  \\item '+text+'\n\\end{itemize}');exact(q.source,q);return shape(texts(q)[0].model.firstChild.firstChild);};
+  for(const t of [T,ONE]){
+    assert.deepEqual(one(t),[t]);assert.deepEqual(one(t+'\n\n  pod ní'),[t,'\n\n','pod ní']);
+    // Followed by words in the same paragraph it stays locked.
+    assert.ok(!one(t+' a slova\n\n  dál').includes('\n\n'));
+    for(const text of ['nad ní\n\n  '+t+'\n\n  pod ní','nad ní\n\n  '+t,t,t+'\n\n  pod ní']){
+      const source=read('\\begin{itemize}\n  \\item '+text+'\n\\end{itemize}').source,l=live(source);let at=-1;l.doc.descendants((n,pos)=>{if(n.attrs.source===t)at=pos;});
+      l.do(s=>s.tr.insert(at+1,[blank(),wordSchema.text('X')]));assert.ok(l.source.replace(/\s+/gu,' ').includes((t+' X').replace(/\s+/gu,' '))&&/\\end\{tabular\}\n[ \t]*\n\s*X\n/u.test(l.source),l.source);
+      const u=live(source).do(s=>s.tr.insert(at,[wordSchema.text('X'),blank()]));assert.ok(u.source.includes(t)&&/X\n[ \t]*\n\s*\\begin\{tabular\}/u.test(u.source),u.source);
+    }
+  }
+}));
 test('formulas with an escaped percent sign are formulas in an item too',()=>paper(()=>{
   for(const f of ['\\[ \\eta = 100\\,\\% \\]','$$ \\eta = 100\\,\\% $$','\\begin{equation} \\eta = 100\\,\\% \\end{equation}'])
     assert.deepEqual(shape(texts(read('\\begin{itemize}\n  \\item účinnost\n  '+f+'\n  konec\n\\end{itemize}'))[0].model.firstChild.firstChild),['účinnost',f,'konec']);

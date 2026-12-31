@@ -1508,6 +1508,70 @@ try {
     const at = [blocks.querySelector(".pdf-table-in table"), para("Bronz").dom, para("Posledni").dom].map(paperOf); check(String(at) === "0,1,1", "The table stays above the item with the same word: " + at);
     binary = {}; thesis = was;
   }
+  // Its first line is no longer that of its cells one behind another: a cell has more lines, or a figure stands on top of the page. What is right above the first text found there decides.
+  step = "a page of the PDF that begins with a table in an item, its cells and what is above it";
+  {
+    const was = thesis; thesis = false; const HEAD = ["Text nad seznamem prace.", "Polozka uvadi tabulku:"], LAST = "Posledni odstavec cele prace.", UNDER = "Pod tabulkou stoji text.";
+    const tab = (cols, ...rows) => "\n\\begin{tabular}{" + cols + "}" + rows.join("\\\\") + "\\end{tabular}\n", figure = "\\begin{figure}[t]\n\\centering\n\\includegraphics[width=5cm]{x.png}\n\\caption{Popisek obrazku nahore}\n\\end{figure}\n\n", FIG = "Obrazek 1: Popisek obrazku nahore";
+    const floated = rows => "\\begin{table}[t]\n\\caption{Popisek tabulky nahore}\n\\begin{tabular}{ll}" + rows.join("\\\\") + "\\end{tabular}\n\\end{table}\n\n", TAB = "Tabulka 1: Popisek tabulky nahore";
+    const WRAP = tab("p{2cm}ll", "Zkusebni vzorek oceli & Tvrdost & HV", "Ocel & 12 & ano"), SHORT = tab("ll", "Vzorek & Tvrdost", "Ocel & 12", "Bronz & 7"), S = ["Vzorek Tvrdost", "Ocel 12", "Bronz 7"], NUM = tab("lll", "1 & 2 & 3", "4 & 5 & 6");
+    // [name, what stands between the first text and the list, what is in the item, the two pages of the PDF, the pages of the tables and of the text under them]
+    for (const [name, front, item, first, second, want, behind = "", count = 2] of [
+      ["a cell of two lines", "", WRAP + "\n" + UNDER, [], ["Zkusebni Tvrdost HV", "vzorek oceli", "Ocel 12 ano", UNDER], "1,1"],
+      ["a cell of two lines in the middle of its row", "", tab("p{2cm}ll", "Zkusebni vzorek oceli & Tvrdost & HV", "Ocel & 12 & ano") + "\n" + UNDER, [], ["Tvrdost HV", "Zkusebni", "vzorek oceli", "Ocel 12 ano", UNDER], "1,1"],
+      ["a divided word in a cell", "", tab("p{1.4cm}l", "Nejpevnejsi material & Tvrdost", "Ocel & 12") + "\n" + UNDER, [], ["Nejpev- Tvrdost", "nejsi ma-", "terial", "Ocel 12", UNDER], "1,1"],
+      ["a figure on top", figure, SHORT + "\n" + UNDER, [], [FIG, ...S, UNDER], "1,1"],
+      ["a table with the same words on top", floated(["Vzorek & Tvrdost", "Ocel & 12", "Bronz & 7", "Med & 9"]), SHORT + "\n" + UNDER, [], [TAB, ...S, "Med 9", ...S, UNDER], "1,1"],
+      ["a figure on top and a cell of two lines", figure, WRAP + "\\item Dalsi polozka.", [], [FIG, "Zkusebni Tvrdost HV", "vzorek oceli", "Ocel 12 ano", "Dalsi polozka."], "1,1"],
+      ["cells of one letter", "", tab("lll", "a & b & c", "d & e & f") + "\n" + UNDER, [], ["a b c", "d e f", UNDER], "1,1"],
+      ["cells of numbers", "", NUM + "\n" + UNDER, [], ["1 2 3", "4 5 6", UNDER], "1,1"],
+      ["numbers under a figure", figure, NUM + "\n" + UNDER, [], [FIG, "1 2 3", "4 5 6", UNDER], "1,1"],
+      ["an empty first cell", "", tab("lp{2cm}l", " & Prvni sloupec tabulky & Druhy", "Ocel & 12 & 13") + "\n" + UNDER, [], ["Prvni slou- Druhy", "pec tabulky", "Ocel 12 13", UNDER], "1,1"],
+      ["formulas in cells", "", tab("ll", "Velicina & $x^2+y_1$", "Pomer & $\\frac{a}{b}$") + "\n" + UNDER, [], ["Velicina x2 + y1", "a", "Pomer", "b", UNDER], "1,1"],
+      ["nothing but signs", "", tab("ll", "+ & --", "-- & +") + "\n" + UNDER, [], ["+ -", "- +", UNDER], "1,1"],
+      ["two tables", "", WRAP + SHORT + "\n" + UNDER, [], ["Zkusebni Tvrdost HV", "vzorek oceli", "Ocel 12 ano", ...S, UNDER], "1,1,1"],
+      ["the second of two tables", "", WRAP + SHORT + "\n" + UNDER, ["Zkusebni Tvrdost HV", "vzorek oceli", "Ocel 12 ano"], [...S, UNDER], "0,1,1"],
+      ["the second of two tables with the same words", "", SHORT + SHORT + "\n" + UNDER, S, [...S, UNDER], "0,1,1"],
+      ["a numbered item under it that begins with a formula", "", SHORT + "\\item $k$ je tuhost pruziny.", [], [...S, "2. k je tuhost pruziny."], "1,1"],
+      ["a figure on top that is written under the list", "", SHORT, [], [FIG, ...S], "1", figure],
+      ["a figure on top and no text", "", SHORT, [], [FIG, ...S], "1", figure, null],
+      ["a figure that stays between the table and the text", "", SHORT, [], [...S, FIG], "1", figure.replace("[t]", "[H]")],
+      ["a page of its own", "", SHORT, [], S, "1", "\\newpage\n\n", 3],
+      ["a page of its own under the last text", "", WRAP + SHORT, [], ["Zkusebni Tvrdost HV", "vzorek oceli", "Ocel 12 ano", ...S], "1,1", "", null],
+      ["a short word and a formula under it", "", SHORT + "\nKde $E$ je modul pruznosti.", [], [...S, "Kde E je modul pruznosti."], "1,1"],
+      ["an item of a short word and a formula under it", "", SHORT + "\\item Modul $E$ se spocital.", [], [...S, "2. Modul E se spocital."], "1,1"],
+      ["a word of its cells and a formula under it", "", SHORT + "\nTvrdost $H$ je velicina.", [], [...S, "Tvrdost H je velicina."], "1,1"],
+      ["cells that are something else in the PDF", "", tab("ll", "Zdroj & Tvrdost", "\\cite{satrapa-manual} & 12", "\\cite{svoboda-tabulky} & 7") + "\n" + UNDER, [], ["Zdroj Tvrdost", "[1] 12", "[2] 7", UNDER], "1,1"],
+      ["a formula on a line of its own under it", "", SHORT + "\n\\[a+b=c\\]\nPotom stoji text.", [], [...S, "a + b = c", "Potom stoji text."], "1,1"],
+      ["three pages of tables that differ in numbers", "", [1, 2, 3].map(n => tab("ll", "Vzorek & Tvrdost", "Ocel & 1" + n, "Bronz & " + (6 + n))).join(""), [], [1, 2, 3].map(n => ["Vzorek Tvrdost", "Ocel 1" + n, "Bronz " + (6 + n)]), "1,2,3", "\\newpage\n\n", 5],
+      ["a short head and a citation in its cells", "", tab("ll", "A & B", "1 \\cite{satrapa-manual} & 7", "2 \\cite{svoboda-tabulky} & 9") + "\n" + UNDER, [], ["A B", "1 [1] 7", "2 [2] 9", UNDER], "1,1"],
+      ["a short head and a reference in its cells", "", tab("ll", "A & B", "1 & Viz \\ref{sec:mereni-tvrdosti}") + "\n" + UNDER, [], ["A B", "1 Viz 1.2", UNDER], "1,1"],
+      ["a short head and a command of the author in its cells", "", tab("ll", "A & B", "1 & \\ocel") + "\n" + UNDER, [], ["A B", "1 konstrukcni ocel tridy 11", UNDER], "1,1"],
+      ["a citation in its cells and a fraction under it", "", tab("ll", "Kov & Tvrdost", "Ocel \\cite{satrapa-manual} & 12", "Bronz \\cite{svoboda-tabulky} & 7") + "\n\\[\\sigma=\\frac{F}{S}\\]\nPotom stoji text.", [], ["Kov Tvrdost", "Ocel [1] 12", "Bronz [2] 7", "F", "sigma =", "S", "Potom stoji text."], "1,1"],
+      ["tables with the same head and a fraction under them", "", [1, 2, 3, 4].map(n => tab("ll", "Vzorek & Tvrdost", "Ocel & 1" + n, "Bronz & " + (5 + n))).join("") + "\n\\[\\sigma=\\frac{F}{S}\\]\nPotom stoji text.", ["Vzorek Tvrdost", "Ocel 11", "Bronz 6"], [...[2, 3, 4].flatMap(n => ["Vzorek Tvrdost", "Ocel 1" + n, "Bronz " + (5 + n)]), "F", "sigma =", "S", "Potom stoji text."], "0,1,1,1,1"],
+      // Here the table stays where it was.
+      ["a fraction that begins the text, its numerator a word of the head", "", tab("ll", "Vzorek & $F_{max}$", "Ocel & 12") + "\n$\\displaystyle\\frac{F_{max}}{S}$ je pomer hodnot.", ["Vzorek Fmax", "Ocel 12"], ["Fmax", "S je pomer hodnot."], "0,1"],
+      ["an item that begins as a divided cell", "", WRAP + "\\item Zkusebni vzorek oceli je tady znovu.", ["Zkusebni Tvrdost HV", "vzorek oceli", "Ocel 12 ano"], ["Zkusebni vzorek oceli je tady znovu."], "0,1"],
+      ["an item of one word of the table under a figure", figure, SHORT + "\\item Bronz", S, [FIG, "Bronz"], "0,1"],
+      ["a fraction on lines of its own that begins the page", "", SHORT + "\n\\[\\sigma=\\frac{B}{S}\\]\nPotom stoji text.", S, ["B", "sigma =", "S", "Potom stoji text."], "0,1"],
+      ["a fraction that begins the text", "", SHORT + "\n$\\displaystyle\\frac{B}{V}$ je pomer hodnot.", S, ["B", "V je pomer hodnot."], "0,1"],
+      ["another table on top with the same head and its caption under it", floated([]).replace(/\\caption[^]*tabular\}/, "\\begin{tabular}{ll}Vzorek & Tvrdost\\\\Med & 31\\\\Zinek & 52\\end{tabular}\n\\caption{Popisek tabulky nahore}"), SHORT + "\n" + UNDER, S, ["Vzorek Tvrdost", "Med 31", "Zinek 52", TAB, UNDER], "0,1"],
+      ["a letter that is a cell", "", tab("ll", "a & b", "c & d") + "\\item a", ["a b", "c d"], ["a"], "0,1"],
+      ["a number that is a cell", "", NUM + "\\item 4 vzorky se zlomily.", ["1 2 3", "4 5 6"], ["4 vzorky se zlomily."], "0,1"],
+      ["a figure on top of the text under the list", "", SHORT, S, [FIG], "0", figure],
+      ["another table with the same words on top", floated(["Vzorek & Tvrdost", "Ocel & 12", "Bronz & 7"]), SHORT + "\n" + UNDER, S, [TAB, ...S, UNDER], "0,1"],
+    ]) {
+      const page = (lines, n) => [...lines.map((t, i) => [t, 150 + 15 * i]), [String(n), 800]];
+      binary = { "build/main.pdf": pdfOf([page([...HEAD, ...first], 1), ...Array.isArray(second[0]) ? second.map((lines, i) => page(lines, i + 2)) : [page(count !== 2 ? second : [...second, LAST], 2)], ...count > 2 ? [page([LAST], count)] : []]) };
+      await open("\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern,graphicx,float}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\n" + HEAD[0] + "\n\n" + front + "\\begin{enumerate}\n\\item " + HEAD[1] + "\n" + item + "\n\\end{enumerate}\n\n" + behind + (count ? LAST + "\n" : "") + "\\end{document}\n", "tul-semester");
+      await until(() => now()?.known.length && blocks.querySelector(".pdf-table-in table"), name + ": the PDF is read"); await settle(400);
+      const walk = document.createTreeWalker(blocks.querySelector("ol"), NodeFilter.SHOW_TEXT, t => t.data.trim() && !t.parentElement.closest("table,.katex") ? 1 : 3), range = document.createRange(); let under = false; while (walk.nextNode()) { range.selectNodeContents(walk.currentNode); under = !HEAD[1].startsWith(walk.currentNode.data.trim()); }
+      const at = [...blocks.querySelectorAll(".pdf-table-in table"), ...under ? [range] : []].map(paperOf), pages = count ?? 2, last = count ? paperOf(para(LAST).dom) : 1;
+      check(papers().length === pages && last === pages - 1 && String(at) === want, `${name}: ${papers().length} pages, ${at}, the last text ${last}, in the PDF ${want}`);
+      if (second[0] === FIG && want[0] === "1") { const image = [...blocks.querySelectorAll(".lab-object")].find(c => c.textContent.includes("obrazku nahore")).getBoundingClientRect(), grid = blocks.querySelector(".pdf-table-in table").getBoundingClientRect(); check(paperOf(blocks.querySelector(".pdf-table-in table")) === 1 && image.top >= papers()[1].getBoundingClientRect().top && image.bottom <= grid.top + 1, name + ": the figure stands above it: " + [image.bottom, grid.top]); }
+    }
+    binary = {}; thesis = was;
+  }
   await floatDistances();
   await floatsInItems();
   await freeTables();

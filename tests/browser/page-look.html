@@ -1310,6 +1310,175 @@ try {
       check(!blocks.querySelector(".pdf-table-in,.lab-raw table") && /\[tabulka\]/.test(blocks.textContent), "Without the look it is a protected piece as before"); button.click(); await settle(300);
     }
 
+    step = "writing beside a table in an item";
+    {
+      const T = "\\begin{tabular}{lr}\n\\toprule\nVzorek & Hodnota \\\\\n\\bottomrule\n\\end{tabular}", ONE = "\\begin{tabular}{ll}a & b\\\\c & d\\end{tabular}", MID = "\\begin{center}\n" + T.replace("Vzorek", "Kus") + "\n\\end{center}";
+      const ITEMS = ["První:\n\n" + T + "\n\nPod první.", "Druhá:\n\n" + ONE + "\n\nPod druhou.", "Třetí:\n\n" + T.replace("Vzorek", "Díl"), "Čtvrtá:\n\n" + ONE.replace("a &", "e &"), "Pátá:\n\\begin{itemize}\n\\item Vnitřní:\n\n" + T.replace("Vzorek", "Kov") + "\n\\item Další:\n\n" + ONE.replace("a &", "g &") + "\n\nPod vnitřní.\n\\end{itemize}", "Šestá:\n\n" + MID + "\n\nPod středem.", ONE.replace("a &", "h &"), T.replace("Vzorek", "Lis") + "\n\nPod osmou.", "Poslední."];
+      const PAPER = MAIN.replace("\\begin{document}", () => "\\usepackage{booktabs}\n\\begin{document}").replace("\\end{document}", () => "\\begin{itemize}\n" + ITEMS.map(i => "\\item " + i).join("\n") + "\n\\end{itemize}\n\n\\end{document}");
+      /** The source around the first place that is not what it was. */
+      const part = () => { const now = text(); let i = 0; while (i < now.length && now[i] === PAPER[i]) i++; return i === now.length ? "nothing changed" : JSON.stringify(now.slice(Math.max(0, i - 30), i + 30)); };
+      await open(PAPER); mode("word"); await settle(900); if (!page.classList.contains("lab-pdf")) { button.click(); await settle(400); }
+      await until(() => blocks.querySelectorAll(".pdf-table-in table").length === 9, "The tables are drawn"); await settle(300);
+      /** The editor of the list, and where the table with `cell` begins and ends. */
+      const table = cell => { const view = look.lookParts().map(p => p.view).find(v => v?.state.doc.textContent.includes("Poslední.")); let from = -1; view.state.doc.descendants((n, p) => { if (n.type.name === "raw" && n.attrs.source.startsWith("\\begin") && n.attrs.source.includes(cell + " &")) from = p; }); return { view, from, to: from + 1 }; };
+      const drawnTable = cell => { const { view, from } = table(cell); return view.nodeDOM(from); }, chosen = cell => { const { node, from } = table(cell).view.state.selection; return !!node && from === table(cell).from; };
+      const { NodeSelection, TextSelection } = await import("prosemirror-state"), caretAt = async (view, at) => { view.focus(); view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at))); await settle(40); return view; };
+      const caret = (cell, by) => { const { view, from, to } = table(cell); return caretAt(view, by < 0 ? from : to); };
+      const undo = async what => { await key("z", 2); await settle(150); check(text() === PAPER, "One step back after " + what + ": " + part()); if (text() !== PAPER) { for (let i = 0; i < 8 && text() !== PAPER; i++) await key("z", 2); await settle(200); } };
+      const own = (cell, before, after) => { const source = [T, T.replace("Vzorek", "Díl"), T.replace("Vzorek", "Kov"), ONE, ONE.replace("a &", "e &"), ONE.replace("a &", "g &"), ONE.replace("a &", "h &"), T.replace("Vzorek", "Lis")].find(s => s.includes(cell + " &")); return PAPER.replace(source, () => before + source + after); };
+      const compose = async letter => { for (const t of ["ˇ", letter]) { await input("Input.imeSetComposition", { text: t, selectionStart: 1, selectionEnd: 1 }); await settle(20); } await input("Input.insertText", { text: letter }); await settle(120); };
+      for (const on of [true, false]) {
+        if (page.classList.contains("lab-pdf") !== on) { button.click(); await until(() => page.classList.contains("lab-pdf") === on, "The look can be switched"); await settle(300); }
+        for (const cell of ["Vzorek", "a", "Díl", "e", "Kov", "g", "h", "Lis"]) {
+          const where = `${on ? "look" : "no look"}, ${cell}: `;
+          drawnTable(cell).scrollIntoView({ block: "center" }); await settle(80);
+          const r = drawnTable(cell).getBoundingClientRect(); await click(r.left + Math.min(20, r.width / 2), (r.top + r.bottom) / 2);
+          check(chosen(cell), where + "A click takes hold of the table");
+          await key("x"); await settle(100); check(text() === own(cell, "", "\n\nx"), where + "a letter is a paragraph under it: " + part());
+          { const s = table(cell).view.state.selection, c = table(cell).view.coordsAtPos(s.head), b = drawnTable(cell).getBoundingClientRect(); check(s.empty && s.$head.nodeBefore?.text === "x" && (c.top + c.bottom) / 2 > b.bottom - 2, where + "and stands there on the page: " + [c.top, c.bottom, b.bottom].map(Math.round)); }
+          await key("y"); await settle(100); check(text() === own(cell, "", "\n\nxy"), where + "and so is the next one: " + part()); await undo("letters over it");
+          await caret(cell, 1); await key("x"); await settle(100); check(text() === own(cell, "", "\n\nx"), where + "A letter behind it is a paragraph under it: " + part()); await undo("a letter behind it");
+          await caret(cell, -1); await key("x"); await settle(100); check(text() === own(cell, "x\n\n", ""), where + "A letter before it is a paragraph above it: " + part()); await undo("a letter before it");
+          await caret(cell, 1); await key("Backspace"); await settle(60); check(text() === PAPER && chosen(cell), where + "Backspace behind it takes hold of it: " + part());
+          await key("Backspace"); await settle(100); check(!text().includes(cell + " &") && text().includes("Poslední"), where + "and the next one removes it: " + part()); await undo("deleting it");
+          await caret(cell, 1); await compose("ř"); check(text() === own(cell, "", "\n\nř"), where + "A composed letter behind it: " + part()); await undo("a composed letter behind it");
+          await caret(cell, -1); await compose("ř"); check(text() === own(cell, "ř\n\n", ""), where + "A composed letter before it: " + part()); await undo("a composed letter before it");
+          for (const [name, mods, by] of [["Backspace", 2, 1], ["Backspace", 8, 1], ["Backspace", 10, 1], ["Delete", 2, -1], ["Delete", 1, -1]]) { await caret(cell, by); await key(name, mods); await settle(60); check(text() === PAPER && chosen(cell), where + name + " with " + mods + " only takes hold of it: " + part()); if (text() !== PAPER) await undo(name); }
+          // What is inserted from the ribbon never takes the place of the table, and a note or a citation has no word there to belong to.
+          if (["Vzorek", "a", "Díl", "h"].includes(cell)) for (const over of [true, false]) {
+            const hold = async () => { const { view, from } = table(cell); if (!over) return caret(cell, 1); view.focus(); view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, from))); await settle(40); }, how = where + (over ? "the table selected, " : "the caret behind it, ");
+            await hold(); $("wi-symbol").click(); [...document.querySelectorAll("#wi-symbols button")].find(b => b.title === "Vzorec \\alpha").click(); await settle(120);
+            check(text() === own(cell, "", "\n\n$\\alpha$"), how + "a symbol is a paragraph under it: " + part()); await undo("a symbol");
+            await hold(); $("wi-footnote").click(); await settle(60); const asked = $("wi-footnote-text");
+            check(!asked && text() === PAPER && /Vedle tabulky poznámka/.test($("lab-projection-note").textContent), how + "a footnote is refused before it is written: " + $("lab-projection-note").textContent); if (asked) { asked.value = "Zdroj dat."; $("wi-ok").click(); await settle(120); check(text() === PAPER, how + "and changes nothing: " + part()); if (text() !== PAPER) await undo("a footnote"); }
+          }
+          // From the paragraph under it, or above it: the blank line cannot go away, so the table is taken hold of at once.
+          for (const [name, by, has] of [["Backspace", 1, "a,Vzorek,g,Lis"], ["Delete", -1, "a,Vzorek,Díl,e,Kov,g"]]) if (has.split(",").includes(cell)) {
+            const { view, from, to } = table(cell); await caretAt(view, by > 0 ? to + 1 : from - 1); await key(name); await settle(60);
+            check(text() === PAPER && chosen(cell), where + name + " in the paragraph beside it takes hold of it: " + part() + " " + $("lab-projection-note").textContent);
+          }
+        }
+      }
+      button.click(); await until(() => page.classList.contains("lab-pdf"), "The look is back"); await settle(300);
+      // While changes are tracked, what is written there is marked, and the table is not deleted.
+      $("wv-track").click(); await settle(200); { const name = $("wv-track-name"); name.value = "Jan Test"; name.dispatchEvent(new Event("input", { bubbles: true })); $("wi-ok").click(); await settle(900); }
+      const tracked = text(), list = s => s.slice(s.indexOf("\\item První")), back = async () => { await key("z", 2); await settle(150); check(text() === tracked, "tracked: one step back: " + list(text()).slice(0, 90)); };
+      for (const cell of ["Vzorek", "a", "Díl", "h"]) for (const [by, before, after] of [[1, "", "\n\n\\added[id=JT]{L}"], [-1, "\\added[id=JT]{L}\n\n", ""]]) for (const letter of ["x", "ř"]) {
+        await caret(cell, by); if (letter === "x") await key("x"); else await compose(letter); await settle(100);
+        check(list(text()) === list(own(cell, before.replace("L", letter), after.replace("L", letter))), `tracked, ${cell}: ${letter} ${by}: ` + list(text()).slice(0, 200)); await back();
+      }
+      for (const cell of ["Vzorek", "a"]) { const { view, to } = table(cell); await caretAt(view, to + 1); await key("Backspace", 0, 2); await settle(80); check(text() === tracked && chosen(cell) && /Vypněte sledování/.test($("lab-projection-note").textContent), "tracked, " + cell + ": the table is not deleted, and the page says why: " + $("lab-projection-note").textContent); }
+      $("wv-track").click(); await settle(300);
+    }
+
+    step = "a table that begins an item and something locked behind it";
+    {
+      const T = "\\begin{tabular}{lr}\n\\toprule\nVzorek & Hodnota \\\\\n\\bottomrule\n\\end{tabular}", ONE = "\\begin{tabular}{ll}a & b\\\\c & d\\end{tabular}", VERB = "\\begin{verbatim}\nx = 1\n\\end{verbatim}";
+      for (const [name, item] of [["a comment", T + " % zdroj: měření\n\nText pod tabulkou."], ["a comment on its own line", T + "\n% zdroj: měření\n\nText pod tabulkou."], ["a comment behind a table on one line", ONE + " % zdroj\n\nText pod tabulkou."], ["a listing", T + "\n\n" + VERB], ["another table beside it", T + "\n\n" + ONE + " " + ONE], ["a comment and another table", T + " % zdroj\n\n" + ONE]]) {
+        let paper = MAIN.replace("\\begin{document}", () => "\\usepackage{booktabs}\n\\begin{document}").replace("\\end{document}", () => "\\begin{itemize}\n\\item První položka.\n\\item " + item + "\n\\item Poslední položka.\n\\end{itemize}\n\nOdstavec pod seznamem.\n\n\\end{document}");
+        const { TextSelection } = await import("prosemirror-state");
+        // The second opening reads what the first one wrote.
+        for (const [round, places] of [["", ["První položka.", "Poslední položka.", "Odstavec pod seznamem."]], [" and opened again", ["První položka."]]]) {
+          await open(paper); mode("word"); await settle(700);
+          for (const words of places) {
+            const view = look.lookParts().map(p => p.view).find(v => v?.state.doc.textContent.includes(words)); let at = -1; view.state.doc.descendants((n, p) => { if (n.isText && n.text.includes(words)) at = p + n.text.indexOf(words) + words.length; });
+            view.focus(); view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at))); await key("x"); await settle(120);
+            const want = paper.replace(words, () => words + "x"); check(text() === want, name + round + ": a letter behind „" + words + "“ changes only that place: " + JSON.stringify(text().slice(text().lastIndexOf("\\item První"), text().lastIndexOf("\\end{itemize}"))) + $("lab-projection-note").textContent);
+            paper = text() === want ? want : paper; if (text() !== want) { await open(paper); mode("word"); await settle(700); }
+          }
+        }
+        // A real click on it and letters: they are never written somewhere else in the paper.
+        if (!page.classList.contains("lab-pdf")) { button.click(); await settle(400); }
+        const hold = async () => { const view = look.lookParts().map(p => p.view).find(v => v?.state.doc.textContent.includes("Poslední položka")); let at = -1; view.state.doc.descendants((n, p) => { if (n.type.name === "raw" && n.attrs.source.startsWith("\\begin{tabular}") && at < 0) at = p; }); const el = view.nodeDOM(at); el.scrollIntoView({ block: "center" }); await settle(80); const r = el.getBoundingClientRect(); await click(r.left + Math.min(20, r.width / 2), r.top + Math.min(20, r.height / 2)); };
+        for (const [how, keys] of [["xyz", ["x", "y", "z"]], ["an arrow and x", ["ArrowRight", "x"]]]) {
+          await hold(); for (const k of keys) { await key(k); await settle(60); } await settle(200);
+          let i = 0; const now = text(); while (i < now.length && now[i] === paper[i]) i++; check(now === paper, name + ": a click on the table and " + how + " writes nothing elsewhere: " + JSON.stringify(now.slice(Math.max(0, i - 30), i + 20)));
+          if (now !== paper) { await open(paper); mode("word"); await settle(700); }
+        }
+        await hold(); await key("Delete"); await settle(150); check(!text().includes(item) && text().includes("Poslední položka") && text().includes("Odstavec pod seznamem"), name + ": a click and Delete removes it as the page says: " + $("lab-projection-note").textContent);
+        await key("z", 2); await settle(150); check(text() === paper, name + ": and one step back brings it back");
+      }
+    }
+
+    step = "Ctrl+Backspace at the edge of a paragraph";
+    {
+      const PAPER = MAIN.slice(0, MAIN.indexOf("\\begin{document}")) + "\\begin{document}\n\\chapter{Kapitola}\nPrvní odstavec se vzorcem $x = 1$ uprostřed.\n\n\\begin{itemize}\n\\item Alfa slovo.\n\\item Beta slovo.\n\\end{itemize}\n\\end{document}\n", { TextSelection } = await import("prosemirror-state");
+      const put = async (words, end) => { for (const { view } of look.lookParts()) { let at = -1; view?.state.doc.descendants((n, p) => { if (n.isText && n.text.includes(words)) at = p + n.text.indexOf(words) + (end ? words.length : 0); }); if (at >= 0) { view.focus(); view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at))); await settle(40); return; } } check(false, "The text is there: " + words); };
+      await open(PAPER); mode("word"); await settle(900);
+      for (const [what, words, end, name, mods] of [["the paragraph under a heading", "První odstavec", false, "Backspace", 2], ["the paragraph under a heading", "První odstavec", false, "Backspace", 8], ["the end of a heading", "Kapitola", true, "Delete", 2]]) {
+        await put(words, end); await key(name, mods); await settle(150); check(text() === PAPER && /Na této hranici nelze spojit/.test($("lab-projection-note").textContent), what + ", " + name + " with " + mods + ": nothing is joined or lost: " + JSON.stringify(text().slice(text().indexOf("\\chapter"), text().indexOf("\\begin{itemize}"))));
+        if (text() !== PAPER) { await key("z", 2); await settle(200); if (text() !== PAPER) { await open(PAPER); mode("word"); await settle(900); } }
+      }
+      for (const [words, end, name, mods] of [["Beta slovo", false, "Backspace", 2], ["Beta slovo", false, "Backspace", 8], ["Alfa slovo.", true, "Delete", 2]]) {
+        const does = []; for (const m of [0, mods]) { await open(PAPER); mode("word"); await settle(700); await put(words, end); await key(name, m); await settle(150); does.push(text()); }
+        check(does[0] === does[1], name + " with " + mods + " at the edge of an item does what it does alone: " + JSON.stringify(does.map(d => d.slice(d.indexOf("\\begin{itemize}")))));
+      }
+      await open(PAPER); mode("word"); await settle(700); await put("Alfa slovo", true); await key("Backspace", 2); await settle(150); check(text() === PAPER.replace("Alfa slovo.", "Alfa ."), "In a paragraph it deletes a word as before: " + JSON.stringify(text().slice(text().indexOf("\\item"))));
+    }
+
+    step = "a table that is the last thing of the paper";
+    {
+      const T = "\\begin{tabular}{lr}\n\\toprule\nVzorek & Hodnota \\\\\n\\bottomrule\n\\end{tabular}", { NodeSelection } = await import("prosemirror-state");
+      const FIG = "\n\\begin{figure}[ht]\n\\centering\n\\includegraphics[width=5cm]{obrazky/x.png}\n\\caption{Popisek}\n\\end{figure}\n";
+      for (const above of ["Nad:\n\n" + T, T, "Nad:\n\\begin{center}\n" + T + "\n\\end{center}"]) for (const behind of ["", FIG]) for (const hold of [0, 90]) for (const before of [false, true]) for (const [kind, last] of [["a table", T.replace("Vzorek", "Kov")], ["a formula", "\\[ x = 1 \\]"]]) {
+        const what = `${kind}${behind && ", a figure behind it"}, held ${hold} ms${above.includes("center") ? ", a centred table above" : above === T ? ", an item of a table above" : ""}${before ? ", after a click on that table" : ""}`;
+        const PAPER = MAIN.slice(0, MAIN.indexOf("\\begin{document}")) + "\\usepackage{booktabs}\n\\begin{document}\n\\chapter{Kapitola}\nOdstavec.\n\n\\begin{itemize}\n\\item " + above + "\n\\item " + last + "\n\\end{itemize}\n" + behind + "\\end{document}\n";
+        await open(PAPER); mode("word"); await settle(900); if (!page.classList.contains("lab-pdf")) { button.click(); await settle(500); }
+        const view = look.lookParts().map(p => p.view).find(v => { let has = false; v?.state.doc.descendants(n => { has ||= n.type.name === "raw" && n.attrs.source === last; }); return has; }); let at = -1, over = -1; view.state.doc.descendants((n, p) => { if (n.type.name === "raw" && n.attrs.source === last) at = p; else if (n.type.name === "raw" && n.attrs.source.includes("Vzorek")) over = p; });
+        if (before) { const d = view.nodeDOM(over); d.scrollIntoView({ block: "center" }); await settle(80); const r = d.getBoundingClientRect(); await click(r.left + 20, (r.top + r.bottom) / 2); await settle(80); }
+        const dom = view.nodeDOM(at), ink = dom.querySelector(".katex-html .katex-base") ?? dom.querySelector("table") ?? dom; dom.scrollIntoView({ block: "center" }); await settle(80); const r = ink.getBoundingClientRect(); { const x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2; await mouse("mouseMoved", x, y); await mouse("mousePressed", x, y); await settle(hold); await mouse("mouseReleased", x, y); } await settle(150);
+        const { selection } = view.state; check(selection instanceof NodeSelection && selection.from === at, what + ": a click takes hold of it: " + selection.constructor.name + " " + selection.from + ", it is at " + at);
+        await key("x"); await settle(150); check(text().slice(0, text().indexOf("\\begin{itemize}")) === PAPER.slice(0, PAPER.indexOf("\\begin{itemize}")), what + ": and a letter is not written into the heading: " + JSON.stringify(text().slice(text().indexOf("\\chapter"), text().indexOf("\\begin{itemize}"))));
+        // The author can still go there from the selected piece.
+        if (kind === "a table" && !hold && !before) for (const [how, go] of [["Ctrl+Home", () => key("Home", 2)], ["a click", async () => { const h = [...view.dom.querySelectorAll("h1,h2")].find(e => e.textContent.includes("Kapitola")), range = document.createRange(), w = document.createTreeWalker(h, NodeFilter.SHOW_TEXT, t => t.data.includes("Kapitola") ? 1 : 3); range.selectNodeContents(w.nextNode()); h.scrollIntoView({ block: "center" }); await settle(80); const b = range.getBoundingClientRect(); await click(b.left + 1, (b.top + b.bottom) / 2); }]]) {
+          let now = -1; view.state.doc.descendants((n, p) => { if (n.type.name === "raw" && n.attrs.source === last) now = p; });
+          view.focus(); view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, now))); await settle(60); await go(); await settle(100); const { selection: s } = view.state;
+          check(s.empty && s.from === 1, `${what}: ${how} goes to the start of the text: ${s.constructor.name} ${s.from}`);
+        }
+      }
+    }
+
+    step = "Ctrl+Delete in the last word above a locked piece";
+    {
+      const T = "\\begin{tabular}{lr}\n\\toprule\nVzorek & Hodnota \\\\\n\\bottomrule\n\\end{tabular}", { TextSelection } = await import("prosemirror-state");
+      const paper = item => MAIN.slice(0, MAIN.indexOf("\\begin{document}")) + "\\usepackage{booktabs}\n\\begin{document}\n\\chapter{Kapitola}\n\\begin{itemize}\n\\item " + item + "\n\\item Poslední.\n\\end{itemize}\n\\end{document}\n";
+      const put = async (words, by) => { for (const { view } of look.lookParts()) { let at = -1; view?.state.doc.descendants((n, p) => { if (n.isText && n.text.includes(words)) at = p + n.text.indexOf(words) + by; }); if (at >= 0) { view.focus(); view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at))); } } await settle(60); };
+      for (const on of [true, false]) for (const [what, item, words, by, name, left] of [
+        ["a table and a comment", "Text nad\n\n" + T + " % zdroj\n\nPod.", "Text nad", 7, "Delete", "Text na\n\n" + T + " % zdroj\n\nPod."],
+        ["a table alone", "Text nad\n\n" + T, "Text nad", 7, "Delete", "Text na\n\n" + T],
+        ["a formula", "Text nad\n\\[ x = 1 \\]\nPod vzorcem.", "Text nad", 6, "Delete", null],
+        ["a word of two kinds of letters", "Text n\\textbf{ad}\n\n" + T + " % zdroj\n\nPod.", "Text n", 6, "Delete", "Text n\n\n" + T + " % zdroj\n\nPod."],
+        ["the first word under a formula", "Text nad\n\\[ x = 1 \\]\nPod vzorcem.", "Pod vzorcem", 3, "Backspace", null],
+        ["two words above a table", "Text nad\n\n" + T + " % zdroj\n\nPod.", "Text nad", 1, "Delete", "Tnad\n\n" + T + " % zdroj\n\nPod."],
+      ]) {
+        await open(paper(item)); mode("word"); await settle(700); if (page.classList.contains("lab-pdf") !== on) { button.click(); await settle(500); }
+        await put(words, by); await key(name, 2); await settle(150); const now = text(), kept = item.includes(T) ? T : "\\[ x = 1 \\]", how = (on ? "look, " : "no look, ") + what + ": ";
+        check(now !== paper(item) && now.includes(kept) && (!item.includes("% zdroj") || now.includes("% zdroj\n\nPod.")) && (item.includes(T) || now.includes(by === 3 ? "Text nad" : "vzorcem.")), how + "only the word is deleted: " + JSON.stringify(now.slice(now.indexOf("\\item"), now.indexOf("\\item Poslední"))));
+        if (left) check(now === paper(left), how + "and nothing else changes: " + JSON.stringify(now.slice(now.indexOf("\\item"), now.indexOf("\\item Poslední"))));
+        await key("z", 2); await settle(150); check(text() === paper(item), how + "one step back");
+      }
+      if (!page.classList.contains("lab-pdf")) { button.click(); await settle(400); }
+      // While changes are tracked, the letters are only marked.
+      const TRACKED = paper("Text nad\n\n" + T + " % zdroj\n\nPod."); await open(TRACKED); mode("word"); await settle(700);
+      $("wv-track").click(); await settle(200); { const name = $("wv-track-name"); if (name) { name.value = "Jan Test"; name.dispatchEvent(new Event("input", { bubbles: true })); $("wi-ok").click(); await settle(900); } }
+      const before = text(); await put("Text nad", 7); await key("Delete", 2); await settle(200);
+      check(text() === before.replace("Text nad", "Text na\\deleted[id=JT]{d}"), "tracked: only the end of the word is marked: " + JSON.stringify(text().slice(text().indexOf("\\item"), text().indexOf("\\item Poslední"))));
+      $("wv-track").click(); await settle(300);
+    }
+
+    step = "a citation beside a table in an item";
+    {
+      const T = "\\begin{tabular}{lr}\n\\toprule\nVzorek & Hodnota \\\\\n\\bottomrule\n\\end{tabular}", PAPER = "\\documentclass[BP]{tulthesis}\n\\usepackage{polyglossia,booktabs}\n\\usepackage[backend=biber,style=iso-numeric]{biblatex}\n\\addbibresource{literatura/zdroje.bib}\n\\setdefaultlanguage{czech}\n" + "\\begin{document}\n\\begin{itemize}\n\\item Nad ní:\n\n" + T + "\n\nPod ní.\n\\item Poslední.\n\\end{itemize}\n\\end{document}\n";
+      await open(PAPER); mode("word"); await settle(900); const { NodeSelection, TextSelection } = await import("prosemirror-state");
+      const view = look.lookParts().map(p => p.view).find(v => v?.state.doc.textContent.includes("Poslední.")); let from = -1; view.state.doc.descendants((n, p) => { if (n.type.name === "raw" && n.attrs.source.startsWith("\\begin{tabular}")) from = p; }); check(from > 0, "The table is a piece of the item");
+      for (const [what, pick] of [["selected", d => NodeSelection.create(d, from)], ["the caret behind it", d => TextSelection.create(d, from + 1)], ["the caret before it", d => TextSelection.create(d, from)]]) {
+        view.focus(); view.dispatch(view.state.tr.setSelection(pick(view.state.doc))); await settle(60);
+        $("wc-cite").click(); await until(() => document.querySelector(".wr-item[data-key=novak2020]"), "The sources are offered"); document.querySelector(".wr-item[data-key=novak2020]").click(); $("wi-ok").click(); await settle(150);
+        check(text() === PAPER, what + ": nothing is written beside the table: " + JSON.stringify(text().slice(text().indexOf("\\end{tabular}"), text().indexOf("\\item Poslední")))); check(/Vedle tabulky citace ani odkaz/.test(document.querySelector("#wi-dialog")?.textContent ?? ""), what + ": the dialog says why");
+        $("wi-cancel")?.click(); await until(() => !$("wi-dialog"), "The dialog is closed"); if (text() !== PAPER) { view.focus(); await key("z", 2); await settle(150); }
+      }
+    }
+
     step = "Ctrl+A twice";
     {
       const PARTS = ["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia}", "\\setdefaultlanguage{czech}", "\\usepackage{booktabs}", "\\begin{document}", "\\chapter{Úvod}", "První odstavec práce.", "", "\\begin{table}[H]", "\\caption{Hodnoty}", "\\begin{tabular}{lr}", "\\toprule", "Vzorek & 15 \\\\", "\\bottomrule", "\\end{tabular}", "\\end{table}", "", "Poslední odstavec práce.", "\\end{document}", ""].join("\n");
@@ -1331,6 +1500,101 @@ try {
       const only = PARTS.replace(/\\begin\{table\}[^]*\\end\{table\}\n\n/u, ""); await open(only); mode("word"); await settle(900);
       para("První odstavec").view.focus(); await key("a", 2); await key("a", 2);
       check(blocks.dataset.pageSelect === undefined && picked().includes("Poslední"), "A paper of one text is taken whole at once and stays open for writing");
+    }
+
+    step = "Ctrl+A twice and a key from outside the page";
+    {
+      const PARTS = ["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia}", "\\setdefaultlanguage{czech}", "\\usepackage{booktabs}", "\\begin{document}", "\\chapter{Úvod}", "První odstavec práce.", "", "\\begin{table}[H]", "\\caption{Hodnoty}", "\\begin{tabular}{lr}", "\\toprule", "Vzorek & 15 \\\\", "\\bottomrule", "\\end{tabular}", "\\end{table}", "", "Poslední odstavec práce.", "\\end{document}", ""].join("\n");
+      await open(PARTS); mode("word"); await settle(900);
+      const said = () => $("lab-projection-note").textContent, whole = async () => { para("První odstavec").view.focus(); await key("a", 2); await key("a", 2); check(blocks.dataset.pageSelect === "", "The whole paper is selected"); };
+      const send = async (name, mods = 0) => {
+        if (name === "ˇč") { await input("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Dead", code: "Equal", windowsVirtualKeyCode: 187 }); for (const t of ["ˇ", "č"]) { await input("Input.imeSetComposition", { text: t, selectionStart: 1, selectionEnd: 1 }); await settle(20); } await input("Input.insertText", { text: "č" }); await settle(60); }
+        else if (name === " ") for (const type of ["keyDown", "keyUp"]) await input("Input.dispatchKeyEvent", { type, key: " ", code: "Space", windowsVirtualKeyCode: 32, ...(type === "keyDown" ? { text: " " } : {}) });
+        else await key(name, mods);
+      };
+      const left = async (what, on) => {
+        await settle(300); const wrote = text() !== PARTS;
+        check(!wrote, what + ": nothing is written in the paper" + (what.includes(" 2 ") ? "" : ": " + JSON.stringify(text().slice(text().indexOf("První"), text().indexOf("\\begin{table}")))));
+        check(document.activeElement === on, what + ": the focus stays where it was: " + document.activeElement.className); check(blocks.dataset.pageSelect === undefined, what + ": the selection of the whole paper ends");
+        if (wrote) { await open(PARTS); mode("word"); await settle(900); }
+      };
+      const box = document.createElement("dialog"), knob = document.createElement("button"), field = document.createElement("input"); let pressed = 0;
+      box.style.cssText = "position:fixed;inset:auto 20px 60px auto;margin:0;z-index:9999"; knob.textContent = "Tlačítko"; knob.onclick = () => pressed++; box.append(knob, field); document.body.append(box); box.show();
+      const hit = async el => { const r = el.getBoundingClientRect(); await click(r.left + r.width / 2, r.top + r.height / 2); };
+      // A click on a button ends the selection and says so; the key after it belongs to the button.
+      for (const name of ["q", "Backspace", "Enter"]) {
+        await whole(); await hit(knob);
+        check(pressed === 0 && blocks.dataset.pageSelect === undefined && getSelection().isCollapsed && /jen zkopírovat.*Výběr je teď zrušený/.test(said()), "A click on a button only ends the selection: " + pressed + said());
+        await send(name); await left("A click and " + name, knob); check(pressed === (name === "Enter" ? 1 : 0), name + " does what it always does on a button: " + pressed); pressed = 0;
+      }
+      // The focus can get there without a click too.
+      for (const [name, mods] of [["q"], ["Backspace"], ["Delete"], ["Enter"], [" "], ["ArrowRight"], ["v", 2], ["x", 2], ["ˇč"]]) {
+        await whole(); knob.focus(); await send(name, mods); await left(`"${name}" ${mods ?? ""} on a button`, knob);
+        check(pressed === (name === "Enter" || name === " " ? 1 : 0), `"${name}" does what it always does on a button: ` + pressed); pressed = 0;
+      }
+      for (const el of [field, $("word-find")]) {
+        const had = el.value;
+        for (const [name, value] of [["q", "abq"], ["Backspace", "a"], [" ", "ab "], ["ˇč", "abč"]]) { await whole(); el.value = "ab"; el.focus(); el.setSelectionRange(2, 2); await send(name); await left(`"${name}" in a field`, el); check(el.value === value, `"${name}" is written in the field: ` + el.value); }
+        el.value = had;
+      }
+      box.remove();
+      // Controls of the application itself.
+      for (const which of ["#ws-compile", "#ws-zoom", "#lab-modes [data-mode=word]", "#file-outline .outline-row"]) {
+        const el = document.querySelector(which); check(el?.getBoundingClientRect().width > 0, "The control can be seen"); if (!el) continue;
+        await whole(); await hit(el); check(blocks.dataset.pageSelect === undefined, `A click on ${which} ends the selection`); const on = document.activeElement; check(!blocks.contains(on), "and leaves the text"); await send("q"); await left("q after a click on " + which, on);
+      }
+      // Kopírovat does not take the focus: the selection stays for the Ctrl+C the note asks for, and the page takes keys as before.
+      $("rb-tab-home").click(); await whole(); check(!$("word-copy").disabled, "Kopírovat can be pressed"); await hit($("word-copy")); check(blocks.dataset.pageSelect === "" && /Ctrl\+C/.test(said()) && !/zrušený/.test(said()), "Kopírovat leaves the selection: " + said());
+      await key("q"); check(text() === PARTS && blocks.dataset.pageSelect === "", "A letter from the page is refused as before"); await key("ArrowRight"); check(blocks.contains(document.activeElement), "and an arrow brings the caret back to the text");
+      // A Czech keyboard: a letter with a dead key and a sign with AltGr are letters as well.
+      for (const [what, press] of [["a dead key and č", () => send("ˇč")], ["AltGr and @", async () => { await input("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "AltGraph", code: "AltRight", windowsVirtualKeyCode: 18 }); await input("Input.dispatchKeyEvent", { type: "keyDown", key: "@", code: "KeyV", windowsVirtualKeyCode: 86, text: "@" }); await input("Input.dispatchKeyEvent", { type: "keyUp", key: "@", code: "KeyV", windowsVirtualKeyCode: 86 }); }]]) {
+        await whole(); await press(); await settle(300);
+        check(text() === PARTS && blocks.dataset.pageSelect === "", what + " from the page: nothing is written, the selection stays: " + JSON.stringify(text().slice(text().indexOf("První"), text().indexOf("\\begin{table}"))));
+        await key("ArrowRight"); await settle(60); if (text() !== PARTS) { await open(PARTS); mode("word"); await settle(900); }
+      }
+    }
+
+    step = "Ctrl+A twice and the footnotes";
+    {
+      const PRE = ["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia}", "\\setdefaultlanguage{czech}", "\\usepackage{booktabs}", "\\begin{document}"], TABLE = mark => ["\\begin{table}[H]", "\\caption{Hodnoty}", "\\begin{tabular}{lr}", "\\toprule", "Vzorek" + mark + " & 15 \\\\", "\\bottomrule", "\\end{tabular}", "\\end{table}"];
+      const show = async (main, files = []) => { commands.lab_analyze = args => ({ ...analyze(args), files }); if (opened) await project.save(); disk = { "main.tex": main, ...Object.fromEntries(files.map(f => [f.rel, f.text])), ".tulwriter/project.json": "{\"main\":\"main.tex\",\"template\":\"tul-thesis\"}" }; await project.openProject("C:/P" + ++opened); await settle(200); mode("word"); await settle(900); };
+      const analyze = commands.lab_analyze, notes = () => [...$("lab-footnotes").children].map((l, i) => (l.dataset.number ?? i + 1) + " " + look.listedNote(l).replace(/\s+/gu, " ")).join("\n");
+      const copied = async start => { para(start).view.focus(); await key("a", 2); await key("a", 2); check(blocks.dataset.pageSelect === "", "The whole paper is selected"); const page = blocks.innerHTML, data = new DataTransfer(); blocks.dispatchEvent(new ClipboardEvent("copy", { clipboardData: data, bubbles: true, cancelable: true })); check([...data.types].join() === "text/plain", "The copy is only a text, there is no HTML to say something else: " + [...data.types]); check(blocks.innerHTML === page, "The page stays as it was"); await key("ArrowRight"); return data.getData("text/plain"); };
+      const PAPER = [...PRE, "\\chapter{Úvod}", "První odstavec\\footnote{Text poznámky.} práce.", "", ...TABLE("\\footnotemark"), "\\footnotetext{Pod tabulkou.}", "", "Další\\footnote{S \\textit{kurzívou} a $x_1$.} text.", "", "\\chapter{Metodika}", "V jiné kapitole\\footnote{Druhá  poznámka", "na dvou řádcích.} dál.", "\\end{document}", ""].join("\n");
+      await show(PAPER); let copy = await copied("První odstavec");
+      check(/První odstavec1 práce\.[^]*Vzorek2\s+15[^]*Další3 text\.[^]*V jiné kapitole1 dál\.\n\n1 Text poznámky\.\n2 Pod tabulkou\.\n3 S kurzívou a \$x_1\$\.\n1 Druhá poznámka na dvou řádcích\.$/u.test(copy), "Every note has its number at its place and its text at the end: " + JSON.stringify(copy));
+      check(copy.endsWith("\n\n" + notes()), "They are those of the page: " + JSON.stringify(notes()));
+      check(text() === PAPER, "The source stays as it was");
+      // Without the look the notes are counted through the whole paper, and one with LaTeX in it stands in the text.
+      button.click(); await settle(400); const plain = PAPER.replace("\\footnotemark", "").replace("\\footnotetext{Pod tabulkou.}\n", ""); await show(plain); copy = await copied("První odstavec");
+      check(/První odstavec1 práce\.[^]*V jiné kapitole/u.test(copy) && copy.endsWith("\n\n" + notes()) && notes().startsWith("1 Text poznámky."), "Without the look it has the numbers the page shows then: " + JSON.stringify([copy, notes()])); button.click(); await settle(400);
+      const PART = "Text druhého souboru\\footnote{Poznámka druhého souboru.} práce.\n\n" + TABLE("").join("\n") + "\n\n\\section{Oddíl}\nKonec souboru\\footnote{Poslední v souboru.}.\n", MAIN2 = [...PRE, "\\chapter{Úvod}", "První odstavec\\footnote{Text poznámky.} práce.", "", "\\input{druhy}", "", "Závěr práce\\footnote{Poznámka závěru.}.", "\\end{document}", ""].join("\n");
+      await show(MAIN2, [{ rel: "druhy.tex", text: PART, problem: null }]); check(!!blocks.querySelector(".lab-part .lab-fn"), "The other file is shown"); copy = await copied("První odstavec");
+      check(/První odstavec1 práce\.[^]*Text druhého souboru2 práce\.[^]*Vzorek[^]*Konec souboru3\.[^]*Závěr práce4\.\n\n1 Text poznámky\.\n2 Poznámka druhého souboru\.\n3 Poslední v souboru\.\n4 Poznámka závěru\.$/u.test(copy) && copy.endsWith(notes()), "A paper of more files has the notes of all of them: " + JSON.stringify([copy, notes()]));
+      check(text() === MAIN2 && disk["druhy.tex"] === PART, "and both files stay as they were");
+      await show([...PRE, "První odstavec práce.", "", ...TABLE(""), "", "Závěr práce.", "\\end{document}", ""].join("\n")); copy = await copied("První odstavec");
+      check(/^První odstavec práce\.[^]*Závěr práce\.$/u.test(copy), "A paper without notes has nothing more in the copy: " + JSON.stringify(copy));
+      commands.lab_analyze = analyze;
+    }
+
+    step = "Ctrl+A twice in an empty paragraph";
+    {
+      const TABLE = n => ["\\begin{table}[H]", "\\caption{Hodnoty " + n + "}", "\\begin{tabular}{lr}", "\\toprule", "Vzorek & 15 \\\\", "\\bottomrule", "\\end{tabular}", "\\end{table}"], PAPER = ["\\documentclass[BP]{tulthesis}", "\\usepackage{polyglossia}", "\\setdefaultlanguage{czech}", "\\usepackage{booktabs}", "\\begin{document}", "\\chapter{Úvod}", "První odstavec práce.", "", ...TABLE("prvni"), "", "\\mbox{}", "", ...TABLE("druhe"), "", "Poslední odstavec práce.", "\\end{document}", ""].join("\n");
+      await open(PAPER); mode("word"); await settle(900);
+      const empty = () => paragraphs().find(p => p.node.content.size === 0 && p.view.state.doc.childCount === 1), picked = () => getSelection().toString().replace(/\u00ad/gu, ""), said = () => $("lab-projection-note").textContent, whole = () => blocks.dataset.pageSelect === "" && picked().includes("Úvod") && picked().includes("Poslední odstavec");
+      check(!!empty(), "The paper has an empty paragraph between two tables");
+      const view = empty().view; view.focus(); await key("a", 2);
+      check(blocks.dataset.pageSelect === undefined && /Ctrl\+A ještě jednou/.test(said()), "The first one says how to take the whole paper: " + said());
+      await key("a", 2);
+      check(whole() && /Vybraná je celá práce/.test(said()), "The second one takes it: " + said() + " " + picked());
+      await key("x"); check(text() === PAPER, "and no key overwrites it");
+      await key("ArrowRight"); await settle(60);
+      check(blocks.dataset.pageSelect === undefined && view.hasFocus(), "An arrow ends it, the caret is in the empty paragraph again");
+      await key("a", 2); check(blocks.dataset.pageSelect === undefined, "Then the first one is the first one again");
+      await key("y"); await settle(300); check(text() === PAPER.replace("\\mbox{}", "y"), "A letter is written in the paragraph: " + JSON.stringify(text().slice(text().indexOf("\\end{table}"), text().lastIndexOf("\\begin{table}"))));
+      await key("Backspace"); await settle(300); const again = empty()?.view; again?.focus(); await key("a", 2); check(blocks.dataset.pageSelect === undefined, "After writing it is the first one too"); await key("a", 2); check(whole(), "and the second one takes the paper"); await key("ArrowRight");
+      // Another text in between: two single ones are no pair.
+      again?.focus(); await key("a", 2); para("Poslední odstavec").view.focus(); await key("End"); again?.focus(); await key("a", 2); check(blocks.dataset.pageSelect === undefined, "The caret was somewhere else meanwhile");
     }
 
     step = "why there is no look";

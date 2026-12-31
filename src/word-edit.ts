@@ -47,7 +47,7 @@ export type WordBlock = {
   /** Ribbon: Shift+Enter as a button, and Paste / Paste text only with data read from the system clipboard. */
   lineBreak:()=>void; paste:(plain:string,html:string|null)=>void;
   /** WORD-INSERT-001: an inline atom (footnote, maths) or text at the caret; the caret split for block objects. */
-  insertAtom:(node:Node)=>boolean; /** True while changes are tracked, with the reason said: insertAtom would refuse. */ refuses:()=>boolean; insertText:(text:string)=>boolean; split:()=>{before:Node[];after:Node[]};
+  insertAtom:(node:Node)=>boolean; /** True while changes are tracked, or for a footnote beside a table, with the reason said: insertAtom would refuse. */ refuses:(note?:boolean)=>boolean; insertText:(text:string)=>boolean; split:()=>{before:Node[];after:Node[]};
   /** WORD-REF-001: the block's source with an atom put at the caret (or over `range`), without changing the page;
    *  `heading` gives the nth heading of this block a label in the same step. */
   withAtom:(node:Node|Fragment,range?:{from:number;to:number},heading?:{nth:number;label:string})=>{source:string;pos:number};
@@ -147,6 +147,8 @@ function rawView(node:Node,view:EditorView,getPos:()=>number|undefined,decoratio
   dom.dataset.source=node.attrs.source;
   if(node.attrs.source===BLANK_LINE){dom.classList.add("lab-raw-par");dom.title="Tady začíná další odstavec téže položky";return dressedView(node,dom,decorations,()=>"");}
   if(isDisplayed(node.attrs.source))dom.addEventListener("mousedown",e=>besideFormula(view,getPos,dom,e));
+  // Where nothing behind it can be written in, the browser puts its caret at the start of the text once the button is up, and a letter would be written there.
+  if(isLarge(node))dom.addEventListener("click",()=>{const {selection}=view.state;if(selection instanceof NodeSelection&&selection.from===getPos())view.focus();});
   dom.textContent=rawLabel(node.attrs.source);
   dom.title="LaTeX: "+node.attrs.source+" · upravíte v LaTeX režimu";
   const ref=/^\\(?:page|eq|auto)?ref\{([^{}]+)\}$/u.exec(node.attrs.source);
@@ -165,8 +167,31 @@ function besideFormula(view:EditorView,getPos:()=>number|undefined,dom:HTMLEleme
   const {doc,selection}=view.state, to=doc.resolve(e.clientX<left?pos:pos+1);
   view.dispatch(view.state.tr.setSelection(e.shiftKey?TextSelection.between(selection.$anchor,to):TextSelection.create(doc,to.pos)));
 }
-/** Such a formula, a picture, or the locked rest of an item: too much to lose by one letter. */
-const isLarge=(node:Node|null|undefined):node is Node=>node?.type===wordSchema.nodes.raw&&(isDisplayed(node.attrs.source)||isPicture(node.attrs.source)||node.attrs.source.includes("\n"));
+const isBlank=(node:Node|null|undefined)=>node?.type===wordSchema.nodes.raw&&node.attrs.source===BLANK_LINE;
+/** A table without a float (word-paper.ts reads it as a piece of an item): it is a paragraph of its own, also when it is written on one line. */
+const isTable=(node:Node|null|undefined)=>node?.type===wordSchema.nodes.raw&&/^\\begin\{(tabular[*x]?)\}[^]*\\end\{\1\}$/u.test(node.attrs.source);
+const besideTable=(doc:Node,from:number,to:number)=>isTable(doc.resolve(from).nodeBefore)||isTable(doc.resolve(to).nodeAfter);
+/** Such a formula, such a table, a picture, or the locked rest of an item: too much to lose by one letter. */
+const isLarge=(node:Node|null|undefined):node is Node=>node?.type===wordSchema.nodes.raw&&(isDisplayed(node.attrs.source)||isPicture(node.attrs.source)||isTable(node)||node.attrs.source.includes("\n"));
+/** What comes beside a table of an item is a paragraph above or under it, never a word in its line. What stood beside it before (a comment, a locked rest of
+ *  the item) stays as the author wrote it. */
+function partTables(tr:Transaction):Transaction{
+  const found:{at:number;above:boolean;under:boolean}[]=[], stood=new Map<Node,(Node|null|undefined)[]>(), blank=()=>wordSchema.nodes.raw.create({source:BLANK_LINE});
+  tr.before.descendants((node,_at,parent,index)=>{if(isTable(node))stood.set(node,[index?parent?.child(index-1):null,parent?.maybeChild(index+1)]);});
+  tr.doc.descendants((node,at)=>{
+    if(!isTable(node))return;
+    const $at=tr.doc.resolve(at), before=$at.nodeBefore, after=$at.parent.maybeChild($at.index()+1);
+    if($at.depth>1)found.push({at,above:!!before&&!isBlank(before)&&stood.get(node)?.[0]!==before,under:!!after&&!isBlank(after)&&!isTable(after)&&stood.get(node)?.[1]!==after});
+  });
+  for(const {at,above,under} of found.reverse()){
+    if(under)tr.insert(at+1,blank());
+    if(!above)continue;
+    const {empty,head}=tr.selection;
+    tr.insert(at,blank());
+    if(empty&&head===at)tr.setSelection(TextSelection.create(tr.doc,at)); // the caret stays at the end of the text above it
+  }
+  return tr;
+}
 const isPicture=(source:string)=>/^\\includegraphics(?![A-Za-z@])/u.test(source);
 const largeName=(source:string)=>isPicture(source)||source.startsWith("\\begin{figure")?"Obrázek":isDisplayed(source)&&!/^\\begin\{(?:table|center)/u.test(source)?"Vzorec":"";
 
@@ -277,6 +302,14 @@ export function mountWordBlock(host:HTMLElement, doc:Node, label:string, emptyBo
   function untracked():boolean{
     if(!tracker)return false;
     error("Při sledování změn se mění jen text v odstavci. Odstavce, zalomení, styly, seznamy a objekty upravte po vypnutí sledování (karta Revize).");
+    return true;
+  }
+  /** A footnote belongs to a word; beside a table there is none. */
+  function refuses(note=false):boolean{
+    if(untracked())return true;
+    const at=afterSelection(editor.state);
+    if(!note||!besideTable(editor.state.doc,at,at))return false;
+    error("Vedle tabulky poznámka nemá k čemu patřit. Klikněte do textu nad ní nebo pod ní.");
     return true;
   }
   function runList(edit:ListEdit) {
@@ -421,12 +454,34 @@ export function mountWordBlock(host:HTMLElement, doc:Node, label:string, emptyBo
     error(kept);
     return true;
   }
-  /** Backspace behind a formula or a locked piece (Delete before it) first selects it, the next press removes it, as with an equation in Word. */
+  /** Letters composed beside a table are written into a paragraph that is there before them: it cannot come under the browser's hands. The
+   *  source hears nothing of an empty one. */
+  function roomBeside(view:EditorView){
+    const {tr,selection:{empty,$from,from}}=view.state, under=isTable($from.nodeBefore);
+    if(!empty||$from.depth<2||!under&&!isTable($from.nodeAfter))return;
+    tr.insert(from,wordSchema.nodes.raw.create({source:BLANK_LINE}));
+    view.updateState(view.state.apply(tr.setSelection(TextSelection.create(tr.doc,under?from+1:from))));
+  }
+  /** Backspace behind a formula or a locked piece (Delete before it) first selects it, the next press removes it, as with an equation in Word.
+   *  The blank line between a table and a text cannot go away, so from there the table is selected at once. */
   function takeLarge(back:boolean):boolean{
-    const {selection,doc}=editor.state, node=selection.empty?back?selection.$from.nodeBefore:selection.$from.nodeAfter:null;
+    const {selection,doc}=editor.state, beside=(at:number)=>back?doc.resolve(at).nodeBefore:doc.resolve(at).nodeAfter;
+    let at=selection.from, node=selection.empty?beside(at):null;
+    const here=back?selection.$from.nodeAfter:selection.$from.nodeBefore;
+    if(isBlank(node)&&here&&!isBlank(here)){at+=back?-1:1;node=beside(at);if(!isTable(node))return false;}
     if(!isLarge(node)||node.attrs.source===BLANK_LINE)return false;
-    editor.dispatch(editor.state.tr.setSelection(NodeSelection.create(doc,back?selection.from-node.nodeSize:selection.from)));
+    editor.dispatch(editor.state.tr.setSelection(NodeSelection.create(doc,back?at-node.nodeSize:at)));
     error(largeName(node.attrs.source)?largeName(node.attrs.source)+" je označený. Dalším stisknutím ho smažete.":"Zamčená část je označená. Dalším stisknutím ji smažete.");
+    return true;
+  }
+  /** Ctrl+Delete in the last word above such a piece (Ctrl+Backspace in the first one under it): the browser takes the piece for a part of the word. */
+  function wordBeside(back:boolean):boolean{
+    const {tr,doc,selection}=editor.state, beside=(at:number)=>back?doc.resolve(at).nodeBefore:doc.resolve(at).nodeAfter;
+    if(!selection.empty)return false;
+    let at=selection.from, word="";
+    for(let node=beside(at);node?.isText;node=beside(at)){word=back?node.text+word:word+node.text;at+=back?-node.nodeSize:node.nodeSize;}
+    if(!word||/\s/u.test(word.trim())||!isLarge(beside(at)))return false;
+    editor.dispatch(tr.delete(Math.min(at,selection.from),Math.max(at,selection.from)));
     return true;
   }
   /** An arrow steps over the blank line of an item at once; there is nothing to select. */
@@ -439,6 +494,8 @@ export function mountWordBlock(host:HTMLElement, doc:Node, label:string, emptyBo
   // Someone used to Word presses Tab for an indent. The browser would go to a button of the page, where Enter and a letter do something else.
   // Esc and then Tab leaves the text for those who need the keyboard.
   let leave=false;
+  // The selection the author moved the caret from last, by a key that does it or by a click beside a piece of LaTeX.
+  let moved:Selection|null=null;
   const stay=(state:EditorState)=>{
     if(!structural||leave)return false;
     if(!inItem(state))error("Odsazení odstavce dělá šablona sama. Z\u00a0textu odejdete klávesami Esc a\u00a0Tab.");
@@ -480,6 +537,13 @@ export function mountWordBlock(host:HTMLElement, doc:Node, label:string, emptyBo
       Escape:()=>{leave=true;return false;},
       Backspace:()=>boundary(true)||takeLarge(true),
       Delete:()=>boundary(false)||takeLarge(false),
+      "Mod-Backspace":()=>boundary(true)||takeLarge(true)||wordBeside(true),
+      "Mod-Shift-Backspace":()=>boundary(true)||takeLarge(true),
+      "Shift-Backspace":()=>boundary(true)||takeLarge(true),
+      "Mod-Delete":()=>boundary(false)||takeLarge(false)||wordBeside(false),
+      "Alt-Delete":()=>boundary(false)||takeLarge(false),
+      // From a selected piece the browser may have its caret there already (createSelectionBetween below) and say nothing.
+      "Mod-Home":(state,dispatch)=>{if(!(state.selection instanceof NodeSelection))return false;dispatch?.(state.tr.setSelection(Selection.atStart(state.doc)).scrollIntoView());return true;},
       ArrowLeft:overBlank(true),
       ArrowRight:overBlank(false),
       ArrowUp:overFormula(true,isShown),
@@ -488,6 +552,12 @@ export function mountWordBlock(host:HTMLElement, doc:Node, label:string, emptyBo
       "Shift-ArrowDown":overFormula(false,isShown,true),
     }),keymap(baseKeymap),composePlugin(),linePlugin(isShown),pageLookPlugin(),pageSheetsPlugin()]}),
     scrollThreshold,scrollMargin,handleScrollToSelection:reach,
+    // With nothing to write in behind a selected piece the browser moves its caret to the start of the text by itself, when the button is up and again at
+    // the next key. Read as a move of the author, the letter would be written there, in a heading far above.
+    createSelectionBetween(view,$anchor,$head){
+      const {selection,doc}=view.state;
+      return selection instanceof NodeSelection&&!moved?.eq(selection)&&$anchor.pos===$head.pos&&$head.pos===Selection.atStart(doc).from?selection:null;
+    },
     // WebView2's own speller stays off: Word mode underlines with its Czech checker (word-spell-ui.ts), never twice.
     attributes:{"aria-label":label,"aria-multiline":String(structural),role:"textbox",spellcheck:"false"},
     handleDOMEvents:{
@@ -505,6 +575,7 @@ export function mountWordBlock(host:HTMLElement, doc:Node, label:string, emptyBo
         letters=null;running=true;
         if(view.composing&&!again)return false;
         behindLarge(view); // an IME can start without a key
+        if(!refusal(view.state))roomBeside(view);
         const {state}=view, {empty}=state.selection, why=refusal(state);
         const caret=empty?state.selection:TextSelection.near(state.doc.resolve(state.selection.from));
         const there=empty?state:state.apply(state.tr.setSelection(caret)), {$from}=there.selection, {nodeBefore,nodeAfter}=$from;
@@ -522,6 +593,7 @@ export function mountWordBlock(host:HTMLElement, doc:Node, label:string, emptyBo
       compositionupdate(_,event){letters=event.data;return false;},
       compositionend(view,event){letters=event.data;running=false;if(composed){composed.ended=true;setTimeout(()=>{if(!view.composing)finishComposed();},0);}return false;},
       mousedown(view,event){
+        moved=event.target instanceof Element&&event.target.closest(".lab-raw")?null:view.state.selection;
         if(!composed)return false;
         const at=view.posAtCoords({left:event.clientX,top:event.clientY})?.pos;
         queueMicrotask(()=>finishComposed(at));
@@ -529,6 +601,7 @@ export function mountWordBlock(host:HTMLElement, doc:Node, label:string, emptyBo
       },
       blur(){running=false;finishComposed();return false;},
       keydown(view,event){
+        moved=/^(?:Home|End|Page|Arrow)/u.test(event.key)?view.state.selection:null;
         if(!/^(?:Escape|Tab|Shift)$/u.test(event.key))leave=false;
         const key=event.key;
         if(!event.isComposing&&!view.composing&&!(running&&(event.keyCode===229||key==="Process"||key==="Dead")))finishComposed();
@@ -646,6 +719,7 @@ export function mountWordBlock(host:HTMLElement, doc:Node, label:string, emptyBo
         if(tracker&&tr.docChanged&&!((editor.composing||composed)&&tr.getMeta("composition")!==undefined)&&!tr.getMeta("labFormat")&&!tr.getMeta("labStyle")&&!tr.getMeta("labTracked")){
           tr=tracker.track(editor.state,tr)??tr;
         }
+        if(tr.docChanged&&tr.getMeta("composition")===undefined)partTables(tr);
         const next=editor.state.apply(tr);
         if(tr.docChanged){
           if(crossesBoundary(editor)) {
@@ -685,9 +759,11 @@ export function mountWordBlock(host:HTMLElement, doc:Node, label:string, emptyBo
   return {editor,style,structural,mark:kind=>{editor.focus();format(kind);},list,level,
     lineBreak:()=>{editor.focus();lineBreak(editor.state);},
     paste:(plain,html)=>{editor.focus();pasteData(editor,plain,html);},
-    refuses:untracked,
+    refuses,
     insertAtom:node=>{
-      if(untracked())return false;
+      const note=node.type===wordSchema.nodes.footnote;
+      if(refuses(note))return false;
+      if(!note)behindLarge(editor); // a formula takes the place of selected words, not of a table
       const state=editor.state;
       if(headingBlock||[state.selection.$from,state.selection.$to].some(p=>p.parent.type===wordSchema.nodes.heading)){error("Do nadpisu se poznámka ani vzorec nevkládá.");return false;}
       editor.dispatch(insertAtomTr(state,node).scrollIntoView().setMeta("labFormat",true));
@@ -701,6 +777,7 @@ export function mountWordBlock(host:HTMLElement, doc:Node, label:string, emptyBo
       const at=state.doc.resolve(from).parent;
       if(headingBlock||!at.isTextblock||at.type===wordSchema.nodes.heading)throw Error("Do nadpisu se odkaz ani citace nevkládá.");
       if(!state.doc.resolve(to).sameParent(state.doc.resolve(from)))throw Error("Výběr přesahuje jeden odstavec.");
+      if(besideTable(state.doc,from,to))throw Error("Vedle tabulky citace ani odkaz nejde vložit. Klikněte do textu nad ní nebo pod ní.");
       const tr=state.tr.replaceWith(from,to,node);
       if(heading){
         let n=0;

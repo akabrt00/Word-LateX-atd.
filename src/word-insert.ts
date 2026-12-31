@@ -308,7 +308,7 @@ export function initWordInsert(host: InsertHost) {
   byId("wi-footnote").onclick = () => {
     const word = need();
     // Asked before the note is written, not after.
-    if (!word || word.refuses()) return;
+    if (!word || word.refuses(true)) return;
     footnoteDialog("", text => { word.insertAtom(wordSchema.nodes.footnote.create({ text })); });
   };
 

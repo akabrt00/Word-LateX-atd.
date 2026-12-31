@@ -447,14 +447,15 @@ export function initHybridModes() {
     for(const [cell] of cells)cell.contentEditable="false";
     pageSelect={cells,back};blocks.dataset.pageSelect="";
   }
-  function endPageSelect(collapse=false){
+  /** `outside`: a click or a key of something beside the page ends it; the focus stays there, or the key would be written in the paper. */
+  function endPageSelect(collapse=false,outside=false){
     if(!pageSelect)return;
-    if(collapse){const s=getSelection();if(s?.focusNode)s.collapse(s.focusNode,s.focusOffset);}
+    if(collapse){const s=getSelection();if(outside){if(blocks.contains(s?.focusNode??null))s!.removeAllRanges();}else if(s?.focusNode)s.collapse(s.focusNode,s.focusOffset);}
     for(const word of editors.values())word.editor.setProps({editable:()=>true});
     for(const [cell,value] of pageSelect.cells)if(cell.isConnected)cell.contentEditable=value;
     const {back}=pageSelect;
     pageSelect=null;delete blocks.dataset.pageSelect;
-    if(collapse&&back?.editor.dom.isConnected){const {state}=back.editor;back.editor.dispatch(state.tr.setSelection(TextSelection.near(state.selection.$head,-1)));back.editor.focus();}
+    if(collapse&&back?.editor.dom.isConnected){const {state}=back.editor;back.editor.dispatch(state.tr.setSelection(TextSelection.near(state.selection.$head,-1)));if(!outside)back.editor.focus();}
   }
   blocks.addEventListener("pointerdown",e=>{
     // A right click keeps the selection, its menu may copy it.
@@ -480,16 +481,38 @@ export function initHybridModes() {
     if(pageSelect&&getSelection()?.isCollapsed!==false)endPageSelect();
     setTimeout(()=>{dragged=false;},0);
   },true);
+  const NOTE_MARKS="sup.lab-fn,.lab-raw.pdf-foot";
+  /** The number of every footnote mark as the page shows it (the counter lab-fn in word-insert.css and page-look.css). */
+  function noteNumbers(){
+    const page=blocks.closest<HTMLElement>(".lab-page"), look=!!page?.classList.contains("lab-pdf"), numbers=new Map<HTMLElement,string>();
+    let n=0;
+    for(const el of blocks.querySelectorAll<HTMLElement>(NOTE_MARKS+",.ProseMirror h1")){
+      if(el.tagName==="H1"){if(look&&page!.dataset.look==="thesis")n=0;continue;}
+      const no=look?el.dataset.no:undefined;
+      if(no===undefined)n++;
+      numbers.set(el,look&&el.hasAttribute("data-unsure")?"?":no??String(n));
+    }
+    return numbers;
+  }
   blocks.addEventListener("copy",e=>{
     if(!pageSelect)return;
     e.preventDefault();e.stopPropagation();
     // Only the text of the paper: buttons of the page (Přejít na zdroj, locked places) are left out.
-    const s=getSelection(), box=document.createElement("div");
-    for(let i=0;s&&i<s.rangeCount;i++)box.append(s.getRangeAt(i).cloneContents());
+    const s=getSelection(), box=document.createElement("div"), numbers=noteNumbers(), listed=noteMarks(blocks), notes:string[]=[];
+    for(let i=0;s&&i<s.rangeCount;i++){
+      const range=s.getRangeAt(i), part=range.cloneContents(), taken=[...numbers].filter(([mark])=>range.intersectsNode(mark));
+      // The number of a footnote is drawn by CSS and its text stands under the page: the copy has both as texts.
+      part.querySelectorAll(NOTE_MARKS).forEach((mark,k)=>{mark.textContent=taken[k]?.[1]??"";});
+      listed.forEach((mark,k)=>{
+        const li=footList.children[k];
+        if(li instanceof HTMLElement&&range.intersectsNode(mark))notes.push((li.dataset.number??k+1)+" "+(listedNote(li)??"").replace(/[^\S\u00a0]+/gu," ").trim());
+      });
+      box.append(part);
+    }
     box.querySelectorAll("button,[role=button],[aria-hidden=true]").forEach(b=>b.remove());
     box.style.cssText="position:fixed;left:-99999px;top:0;white-space:pre-wrap";document.body.append(box);
     const text=box.innerText;box.remove();
-    e.clipboardData?.setData("text/plain",text.replace(/[ \t]+\n/gu,"\n").replace(/\n{3,}/gu,"\n\n").trim());
+    e.clipboardData?.setData("text/plain",[text.replace(/[ \t]+\n/gu,"\n").replace(/\n{3,}/gu,"\n\n").trim(),notes.join("\n")].filter(Boolean).join("\n\n"));
     note.textContent="Zkopírováno.";
   },true);
   const onlyCopy=()=>pageSelect?.back?"Celou práci jde takhle jen zkopírovat (Ctrl+C). Smazat nebo přepsat ji jde po částech.":"Výběr přes více souborů jde jen zkopírovat (Ctrl+C). Upravit jde text v jednom souboru.";
@@ -497,11 +520,11 @@ export function initHybridModes() {
   document.addEventListener("keydown",e=>{
     if(!pageSelect)return;
     // Typing in a field of a dialog or of the toolbar ends the selection and goes on as usual.
-    if(!(e.target instanceof Node)||!(blocks.contains(e.target)||e.target===document.body||e.target===document.documentElement)){endPageSelect(true);return;}
+    if(!(e.target instanceof Node)||!(blocks.contains(e.target)||e.target===document.body||e.target===document.documentElement)){endPageSelect(true,true);return;}
     const command=e.ctrlKey||e.metaKey, key=e.key.toLowerCase();
     if(command&&!e.altKey&&!e.shiftKey&&key==="a"){e.preventDefault();e.stopPropagation();selectPage();return;}
-    if(command&&["c","insert"].includes(key)||["Control","Meta","Shift","Alt"].includes(e.key))return;
-    const typed=!command&&!e.altKey&&(e.key.length===1||["Backspace","Delete","Enter","Tab"].includes(e.key));
+    if(command&&["c","insert"].includes(key)||["Control","Meta","Shift","Alt","AltGraph"].includes(e.key))return;
+    const typed=!command&&!e.altKey&&(e.key.length===1||["Backspace","Delete","Enter","Tab","Dead"].includes(e.key));
     if(typed||command&&!e.altKey&&["x","v"].includes(key)||e.shiftKey&&!command&&["Delete","Insert"].includes(e.key)){
       e.preventDefault();e.stopPropagation();
       note.textContent=onlyCopy();
@@ -513,9 +536,13 @@ export function initHybridModes() {
   // Buttons of the toolbar would change one file only; while the selection is there they wait.
   document.addEventListener("click",e=>{
     if(!pageSelect||!(e.target instanceof Element)||blocks.contains(e.target))return;
-    if(!e.target.closest("button,[role=button],[role=menuitem],select"))return;
+    const waits=e.target.closest("button,[role=button],[role=menuitem],select"), said=onlyCopy();
+    // The click took the focus out of the page, so the selection of the whole paper ends; only Kopírovat leaves it for the Ctrl+C it asks for.
+    const ends=!!pageSelect.back&&waits?.id!=="word-copy";
+    if(ends)endPageSelect(true,true);
+    if(!waits)return;
     e.preventDefault();e.stopImmediatePropagation();
-    note.textContent=onlyCopy();
+    note.textContent=said+(ends?" Výběr je teď zrušený, tlačítka zase fungují.":"");
   },true);
   // Ctrl+A takes one text, up to the next picture, table or locked part: whoever knows Word would think it was the whole paper.
   // Pressed again it takes the whole paper, only to be copied: no single key may overwrite all of somebody's work.
@@ -524,17 +551,24 @@ export function initHybridModes() {
     if(!card||!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=="a")return null;
     return [...blocks.querySelectorAll<HTMLElement>(".lab-object")].some(c=>c!==card&&c.offsetHeight>0&&!c.contains(card)&&!card.contains(c))?text:null;
   };
+  // An empty text has nothing to select, so there the first Ctrl+A is remembered; writing or leaving the text forgets it.
+  let asked:PMNode|null=null;
+  const wordOf=(text:HTMLElement|null)=>text&&[...editors.values()].find(w=>w.editor.dom===text);
+  blocks.addEventListener("focusout",()=>{asked=null;});
   blocks.addEventListener("keydown",e=>{
-    const text=takesText(e), word=text&&[...editors.values()].find(w=>w.editor.dom===text);
+    const word=wordOf(takesText(e));
     if(!word)return;
     const {selection,doc}=word.editor.state;
-    if(selection.empty||selection.from>Selection.atStart(doc).from||selection.to<Selection.atEnd(doc).to)return;
+    if(selection.empty&&asked!==doc||selection.from>Selection.atStart(doc).from||selection.to<Selection.atEnd(doc).to)return;
     e.preventDefault();e.stopPropagation();
     startPageSelect(word);selectPage();
     note.textContent="Vybraná je celá práce. Zkopírujete ji klávesami Ctrl+C, šipkou výběr zrušíte.";
   },true);
   blocks.addEventListener("keydown",e=>{
-    if(takesText(e))note.textContent="Vybrán je jen text po nejbližší obrázek, tabulku nebo zamčenou část. Celou práci vyberete ke zkopírování, když stisknete Ctrl+A ještě jednou.";
+    const text=takesText(e);
+    if(!text)return;
+    asked=wordOf(text)?.editor.state.doc??null;
+    note.textContent="Vybrán je jen text po nejbližší obrázek, tabulku nebo zamčenou část. Celou práci vyberete ke zkopírování, když stisknete Ctrl+A ještě jednou.";
   });
   for(const type of ["paste","cut","beforeinput"])document.addEventListener(type,e=>{
     if(!pageSelect||e.target instanceof Node&&!blocks.contains(e.target)&&e.target!==document.body)return;

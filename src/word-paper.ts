@@ -544,10 +544,10 @@ function readAround(s: string, m: string, to: number, rules: Rules): Inline | nu
     if (t[5]) { if (end > to || FLOATED.test(t[0].slice(8))) return null; cuts.push({ from, end, kind: "formula" }); }
     else if (t[6] || t[7]) {
       if (end > to || (t[0].match(/\\begin(?![A-Za-z@])/gu) ?? []).length > (t[6] ? 1 : 2)) return null;
-      // Among the words of a paragraph it is one of them; alone in it, it stands between blank lines, which are pieces themselves.
+      // Among the words of a paragraph it is one of them; alone in it, it stands between blank lines, which are pieces themselves, or at an edge of the item.
       const last = cuts[cuts.length - 1];
       if (t[7]) cuts.push({ from, end, kind: "formula" });
-      else if (last?.kind === "blank" && last.end === from && /^[ \t]*(?:\n[ \t]*\n|\s*$)/u.test(m.slice(end, to))) cuts.push({ from, end, kind: "table" });
+      else if ((!from || last?.kind === "blank" && last.end === from) && /^[ \t]*(?:\n[ \t]*\n|\s*$)/u.test(m.slice(end, to))) cuts.push({ from, end, kind: "table" });
       else BETWEEN.lastIndex = from + 6;
     } else if (body !== undefined) {
       if (end > to || !body.trim() || /\n[ \t]*\n|\\\[|\$\$|\\(?:begin\{(?:equation|displaymath|align\*?\}|gather\*?\})|tag(?![A-Za-z@]))/u.test(body) || !/^(?:align|gather)$/u.test(t[3] ?? "") && (/\\(?:nonumber|notag)(?![A-Za-z@])/u.test(body) || t[3] !== "equation" && body.includes("\\label"))) return null;
@@ -941,7 +941,9 @@ class Blocks {
           // The first paragraph of the item stays editable, the rest of the item is one protected piece.
           const cut = /\n[ \t]*(?=\n|\\begin\{)/u.exec(s.slice(firstAt, textEnd));
           const headEnd = cut ? trimmed(firstAt, firstAt + cut.index) : firstAt;
-          const head = headEnd > firstAt && !(label === null && s[firstAt] === "[") ? readInline(s, this.m, firstAt, headEnd, rules, this.key, false, !rules.slides) : null;
+          let head = headEnd > firstAt && !(label === null && s[firstAt] === "[") ? readInline(s, this.m, firstAt, headEnd, rules, this.key, false, !rules.slides) : null;
+          // A table alone is no such paragraph: with the locked rest right behind it nothing could be written between them.
+          if (head?.nodes.length === 1 && /^\\begin\{tabular/u.test(head.nodes[0].attrs.source ?? "")) head = null;
           const source = s.slice(head ? headEnd : firstAt, textEnd);
           if (head) { content = [...head.nodes]; n += head.n; pieces.push(...head.pieces); }
           content.push(wordSchema.nodes.raw.create({ source })); emit(source, source);
