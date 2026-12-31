@@ -351,6 +351,17 @@ test('a formula that opens a page is found by the letters above its paragraph',(
   // Without them nobody knows on which of the two pages it is.
   assert.equal(start([]).block,2);
 });
+test('the page begins with its first text, not with what has no letters above it',()=>{
+  const ABOVE='Text nad seznamem popisuje, jak se vzorky připravily a co se na nich měřilo.',HEAD='Doplňující podklady k práci',UNDER='Sem patří přílohy, které by v textu práce překážely.';
+  const start=(lines,flow)=>matchPages([{page:1,lines:[ABOVE,'1']},{page:2,lines:[...lines,'2']}],flow.map((t,block)=>({block,...(typeof t==='string'?{text:t}:t)}))).starts.map(s=>[s.page,s.block]);
+  // The letter of an appendix and the formula at the start of a sentence stand on the line of the text.
+  assert.deepEqual(start(['A '+HEAD,UNDER],[ABOVE,'\n','',{text:HEAD,heading:true},UNDER]),[[1,0],[2,3]]);
+  assert.deepEqual(start(['F '+UNDER],[ABOVE,'',UNDER]),[[1,0],[2,2]]);
+  // A formula on a line of its own opens the page; a table in an item above it has its words, they tell where it is.
+  assert.deepEqual(start(['a + b = c',UNDER],[ABOVE,'\n',UNDER]),[[1,0],[2,1]]);
+  assert.deepEqual(start(['a + b = c',UNDER],[ABOVE,{text:'\n',table:true},'\n',UNDER]),[[1,0],[2,2]]);
+  assert.deepEqual(start(['Příloha A',HEAD,UNDER],[ABOVE,{text:'\n',table:true},{text:HEAD,heading:true},UNDER]),[[1,0],[2,2]]);
+});
 test('a page between two numbers, a divided word, quotes and a dash on top of a page',()=>{
   const fill=seed=>writer(seed).para(12),two=(a,b)=>[{page:1,lines:broken(fill(11)).concat(a)},{page:2,lines:[b].concat(broken(fill(12)))}];
   const at=(a,b,text)=>{const flow=[{block:0,text:fill(11)},{block:1,text:text+' '+fill(12)}];const s=matchPages(two(a,b),flow).starts[1];return s&&s.block===1?s.offset:s};

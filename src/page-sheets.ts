@@ -563,6 +563,7 @@ function build(look: Look): Flow | null {
     const deeper = float && !held && !long ? 3.5 - shift + sunk - (part.tied && !parts[visibleBelow(index)]?.joined[0] ? look.body.skip : 0) : 0;
     const row: Row = { kind: heading ? "heading" : "box", before: joined ? 0 : gap + more, given: gap, ...deeper ? { under: deeper } : {}, height: tall / PX, tall, forced: forced || covers, ...bar ? { barrier: true } : {}, stretch: stretch + give, shrink: shrink + give, penalty, ...heading ? { rise, ascent: h.top, depth: h.line - rise } : formula || line ? { rise, depth: bare ? bare.fall : look.body.line - baselineIn(look.body.size, look.body.line), ...line ? { low: 0 } : {} } : {} }, behind = behindNotes(index);
     if (behind) row.behind = behind;
+    if (formula) row.formula = true;
     // \LTpre comes on top of the space of a heading.
     if (long && above?.role === "heading") { row.stretch! += 4; row.shrink! += 4; }
     if (front) { if (boxed === part.env) { row.boxed = true; row.penalty = 10000; } boxed = part.env; }
@@ -1322,31 +1323,45 @@ function tableIn(lines: readonly string[], to: number, table: string): number {
   }
   return best;
 }
-/** The first of the tables in items right above this row, itself one of them, that stand on a page of the PDF above line `at`, or -1. `floats`: the figures and tables found on that page;
- *  TeX may have put them away from their place, so those between the table and the row are left out and lines may stand under the table (`loose`), and those on top have their words above it. */
-function tablesOver({ entries, rows, entryOf }: Flow, row: number, lines: readonly string[], at: number, floats: readonly FloatFound[], loose = false): number {
+/** The first of the tables in items right above this row, itself one of them, that stand on a page of the PDF above line `at`, or -1. `floats`: the figures and tables found in the PDF;
+ *  TeX may have put them away from their place, on another page too, so those between the table and the row are left out and lines may stand under the table (`loose`), and those on top have their words above it.
+ *  So may the lines of a formula between two tables; one above them all is on the page when lines are left there that no figure has. */
+function tablesOver({ entries, rows, entryOf }: Flow, row: number, lines: readonly string[], at: number, page: number, floats: readonly FloatFound[], loose = false): number {
   const over = signsOf(lines.slice(0, at).join(" ")).join("");
-  let to = at, said = signsOf(floats.filter(f => f.slot === "top" || f.slot === "page").map(f => entries[f.block].text).join(" ")).join(""), first = -1;
+  const put = floats.filter(f => f.page === page && (f.slot === "top" || f.slot === "page")).map(f => signsOf(entries[f.block].text).join("")), isFloat = (row: number) => floats.some(f => f.block === entryOf[row]);
+  let to = at, said = put.join(""), first = -1;
   for (; row >= 0; row--) {
     const { table } = rows[row];
-    if (table === undefined) { if (!floats.some(f => f.block === entryOf[row])) break; loose = true; continue; }
+    if (table === undefined) { if (!isFloat(row) && !(rows[row].formula && first >= 0)) break; loose = true; continue; }
     // Every table is one more explanation of what stands above the line; one that explains nothing stands on the page before.
     const words = signsOf(table).join(""), more = said + words;
     // Anywhere on a page a letter or two are found by chance.
     if (loose && words.length < 4) break;
     let from = tableIn(lines, to, table);
-    while (loose && from < 0 && to > 1) from = tableIn(lines, --to, table);
+    for (let end = to; loose && from < 0 && end > 1;) from = tableIn(lines, --end, table);
     if (from < 0 || more !== said && unlike(over, more) >= unlike(over, said)) break;
     to = from; said = more; first = row;
   }
+  const left = first < 0 ? "" : signsOf(lines[to - 1] ?? "").join("");
+  // A line of a letter or two is a piece of a fraction rather than the end of a caption. What stands above a caption may be the letters of its picture as well as a formula, so nothing is looked for there.
+  if (left && !put.some(words => words && (left.length > 2 && words.includes(left) || left.includes(words)))) for (let up = first - 1; up >= 0 && (rows[up].formula || isFloat(up)); up--) if (rows[up].formula) first = up;
   return first;
 }
 const textLines = (page: PaperText[number], look: Look) => page.lines.filter(l => l.y * 72.27 / 72 > look.page.top && l.y * 72.27 / 72 < look.page.top + look.page.textHeight + 12).map(l => l.text);
 /** A table in an item has no text of its own in the entries, so the page begins with the first text the entries have, that of `block` from `offset` on.
  *  The tables right above that text stand on the page when their words are right above the text there as well. */
-function tableAbove<T extends { entry: number; line: number }>(then: Flow, start: T, block: number, offset: number, page: PaperText[number], look: Look, floats: readonly FloatFound[]): T {
+function tableAbove<T extends { page: number; entry: number; line: number }>(then: Flow, start: T, block: number, offset: number, page: PaperText[number], look: Look, floats: readonly FloatFound[], over = false): T {
   const found = tableByText(then, start, block, offset, page, look, floats);
   if (found !== start) return found;
+  const head = tableByHead(then, start, block, offset, page, look, floats);
+  if (head !== start || !over) return head;
+  // No table has the lines above the text: they are those of the formula under the table.
+  const { entries, rows, entryOf } = then, from = entries[start.entry].row + start.line;
+  let up = from;
+  while (rows[up - 1]?.formula) up--;
+  return up < from ? { ...start, entry: entryOf[up], line: up - entries[entryOf[up]].row } : start;
+}
+function tableByHead<T extends { page: number; entry: number; line: number }>(then: Flow, start: T, block: number, offset: number, page: PaperText[number], look: Look, floats: readonly FloatFound[]): T {
   // A formula in the text or a citation in a cell has other letters in the PDF. The first line of the page, mostly the head of the table, still tells.
   const { entries, rows, entryOf } = then, lines = textLines(page, look), first = signsOf(lines[0] ?? "").join("");
   if (!first || signsOf(entries[block]?.text.slice(offset) ?? "").join("").startsWith(first)) return start;
@@ -1354,11 +1369,11 @@ function tableAbove<T extends { entry: number; line: number }>(then: Flow, start
   const under = up;
   while (up >= 0 && rows[up].formula) up--;
   // The first line may be that of a figure on top or the numerator of a formula, a word many a table has. So it must be the whole head of the table, or the rows of the table must be there.
-  const strict = up < under || floats.some(f => f.slot === "top"), isHead = (table: string) => signsOf(table.split("\n")[0]).join("") === first;
+  const strict = up < under || !!rows[under + 1]?.formula || floats.some(f => f.page === start.page && f.slot === "top"), isHead = (table: string) => signsOf(table.split("\n")[0]).join("") === first;
   for (; up >= 0 && rows[up].table !== undefined; up--) if (signsOf(rows[up].table!).join("").includes(first) && (!strict && isHead(rows[up].table!) || lines.some((_, i) => tableIn(lines, i + 1, rows[up].table!) === 0))) return { ...start, entry: entryOf[up], line: up - entries[entryOf[up]].row };
   return start;
 }
-function tableByText<T extends { entry: number; line: number }>(then: Flow, start: T, block: number, offset: number, page: PaperText[number], look: Look, floats: readonly FloatFound[]): T {
+function tableByText<T extends { page: number; entry: number; line: number }>(then: Flow, start: T, block: number, offset: number, page: PaperText[number], look: Look, floats: readonly FloatFound[]): T {
   const { entries, rows, entryOf } = then, under = entries[start.entry].row + start.line - 1;
   // A formula between the table and the text has other letters in the PDF; the lines it takes there are passed over.
   let up = under;
@@ -1372,7 +1387,7 @@ function tableByText<T extends { entry: number; line: number }>(then: Flow, star
   const lines = textLines(page, look), own = lettersOf(entries[block]?.text.slice(offset) ?? "");
   // Where the text goes on for the longest while as it does here. Its first line may have a number of the item or a formula before its first words.
   let text = own;
-  for (let i = block + 1; i < entries.length && text.length < 60; i++) text += lettersOf(entries[i].text);
+  for (let i = block + 1; i < entries.length && text.length < 60; i++) if (!floats.some(f => f.block === i && f.slot !== "here")) text += lettersOf(entries[i].text);
   const follows = lines.map((line, i) => {
     const there = lettersOf(lines.slice(i, i + 12).join(" ")), skip = there.slice(0, lettersOf(line).length).indexOf(text.slice(0, Math.min(6, own.length || 6)));
     let n = 0;
@@ -1381,7 +1396,7 @@ function tableByText<T extends { entry: number; line: number }>(then: Flow, star
   }), most = Math.max(0, ...follows);
   if (most < Math.min(3, own.length || 3)) return start;
   for (let at = 1; at < lines.length; at++) if (follows[at] === most) {
-    const first = tablesOver(then, up, lines, at, floats, block > from || up < under);
+    const first = tablesOver(then, up, lines, at, start.page, floats, block > from || up < under || !!rows[under + 1]?.formula);
     if (first >= 0) return { ...start, entry: entryOf[first], line: first - entries[entryOf[first]].row };
   }
   return start;
@@ -1399,12 +1414,11 @@ async function compare() {
   // Only a PDF of this very text tells what its citations print.
   if (!paperStale()) citedRead = citedKeys();
   const names = new Map<number, string>();
-  const answer = await comparePaper(then.entries.map((e, block) => { const part = lookParts()[e.part], float = part?.ask !== undefined && part.card ? nameOf(part.card) : undefined; if (float) names.set(block, float.number); return { block, text: e.text, sure: sureOf(e), ...float ? { float } : {}, ...then.rows[e.row].kind === "heading" ? { heading: true } : {} }; }), { headings: then.entries.filter(e => e.heading).map(e => e.text), titles: lookTitles(), hints }, look.footer?.baselines ?? []);
+  const answer = await comparePaper(then.entries.map((e, block) => { const part = lookParts()[e.part], float = part?.ask !== undefined && part.card ? nameOf(part.card) : undefined; if (float) names.set(block, float.number); return { block, text: e.text, sure: sureOf(e), ...float ? { float } : {}, ...then.rows[e.row].kind === "heading" ? { heading: true } : {}, ...then.rows.slice(e.row, then.entries[block + 1]?.row).some(r => r.table !== undefined) ? { table: true } : {} }; }), { headings: then.entries.filter(e => e.heading).map(e => e.text), titles: lookTitles(), hints }, look.footer?.baselines ?? []);
   if (ticket !== compareTicket || !answer || !on) return;
   const { match, same } = answer, parts = lookParts();
   differs = !same; compared = true;
   pdfPages = text.length;
-  const onPage = (page: number) => (match.floats ?? []).filter(f => f.page === page);
   const keep = holdPlace(), begun = match.starts.map(s => {
     const e = then.entries[s.block], places = e.places, at = [...places].reverse().find(([from]) => from <= s.offset), offset = at ? at[1] + s.offset - at[0] : 0;
     let line = 0;
@@ -1412,21 +1426,21 @@ async function compare() {
     // A page that begins deep in a card that cannot be divided (a locked paragraph) begins under it here.
     const under = e.starts.length < 2 && !places.length && e.text && s.offset > e.text.length / 2 && s.block + 1 < then.entries.length;
     const first = under ? s.block + 1 : s.block, tail = line && !under ? 0 : tailAbove(then, first, text[s.page - 1], look);
-    return tail ? { page: s.page, entry: first - 1, line: tail } : tableAbove(then, { page: s.page, entry: under ? s.block + 1 : line ? s.block : openedBy(then, s.block, text[s.page - 1], look), line }, s.block, s.offset, text[s.page - 1], look, onPage(s.page));
+    return tail ? { page: s.page, entry: first - 1, line: tail } : tableAbove(then, { page: s.page, entry: under ? s.block + 1 : line ? s.block : openedBy(then, s.block, text[s.page - 1], look), line }, s.block, s.offset, text[s.page - 1], look, match.floats ?? [], s.over);
   });
   // A page with nothing but such tables has no text to begin with: they are the last ones above the next page that has.
   const rowAt = (s?: typeof begun[number]) => s ? then.entries[s.entry].row + s.line : then.rows.length;
   for (const page of [...match.unmatched].reverse()) {
     const next = begun.findIndex(s => s.page > page), at = next < 0 ? begun.length : next, lines = textLines(text[page - 1], look);
-    const first = begun.length ? tablesOver(then, rowAt(begun[at]) - 1, lines, lines.length, onPage(page), true) : -1;
+    const first = begun.length ? tablesOver(then, rowAt(begun[at]) - 1, lines, lines.length, page, match.floats ?? [], true) : -1;
     if (first >= 0 && (!at || first > rowAt(begun[at - 1]))) begun.splice(at, 0, { page, entry: then.entryOf[first], line: first - then.entries[then.entryOf[first]].row });
   }
   knownIn = then.entries;
-  // Counted from the text above the float; a table in an item under that text is nearer.
+  // Counted from the text above the float; a table in an item or a formula under that text is nearer.
   const laterOf = (f: FloatFound) => {
     let row = then.entries[f.block].row - 1;
     while (row >= 0 && match.floats!.some(g => g.block === then.entryOf[row])) row--;
-    const over = then.rows[row]?.table === undefined ? undefined : [...begun].reverse().find(s => rowAt(s) <= row);
+    const over = then.rows[row]?.table === undefined && !then.rows[row]?.formula ? undefined : [...begun].reverse().find(s => rowAt(s) <= row);
     return over ? Math.min(f.later, Math.max(0, f.page - over.page)) : f.later;
   };
   floated = (match.floats ?? []).map(f => ({ entry: f.block, page: f.page, slot: f.slot, later: laterOf(f), name: names.get(f.block) }));

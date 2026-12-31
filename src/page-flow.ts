@@ -418,7 +418,9 @@ export type FlowText = { block: number; text: string; float?: { number: string; 
   /** What of it the PDF surely prints as the page does, when that is not all: a protected part shows words of its own. */
   sure?: string;
   /** A heading: it goes to the next page with the text under it, but not with a figure between them. */
-  heading?: boolean };
+  heading?: boolean;
+  /** A table in an item stands in it, whose words are not in `text`: whoever asks looks for them himself. */
+  table?: boolean };
 /** Where a float is in the PDF: on top or at the foot of a page, on a page without a text, or between the lines of the text
  *  ("here"); `later`: how many pages behind the text above its place in the source, -1 = before the heading right above it. */
 export type FloatSlot = "top" | "bottom" | "page";
@@ -427,7 +429,9 @@ export type FloatFound = { block: number; page: number; slot: FloatSlot | "here"
 export type PdfLine = { text: string; x: number; y: number; size: number };
 export type PageStart = { page: number; block: number; offset: number;
   /** Blocks without text (a picture without a caption) stand right above; the page may begin with the first of them already. */
-  early?: number };
+  early?: number;
+  /** The page has lines above this text that are not its own, and a table in an item stands above it: whoever knows its words tells whose they are. */
+  over?: boolean };
 /** What the template made. `after`/`before`: the blocks of the Word page around it (-1 and Infinity at the ends). */
 export type MadePart = { kind: "title" | "contents" | "figures" | "tables" | "bibliography" | "other";
   /** First and last page, and the lines of `PdfPage.lines` it takes there; `toLine` is the first line that is not its own. */
@@ -827,8 +831,10 @@ export function matchPages(pages: PdfPage[], flow: FlowText[], hints: PaperHints
       if (exact && b > a) return again(b, a, b, 12) ? null : pointAt(b, b, "");
     }
     const start = pointAt(a, b, head[p], p ? foot(p - 1) : "", p);
-    // The page begins with other letters than the paragraph found on it: they are those of the formula above it.
-    return start?.early !== undefined && firstP[p] > begins[p] ? { page: 0, block: start.early, offset: 0 } : start;
+    // The page begins with other letters than the paragraph found on it: on lines above it they are those of the formula above it. On its own line they
+    // are the letter of an appendix or a formula in the sentence.
+    if (!start || firstP[p] <= begins[p] || P.at[firstP[p]] === P.at[begins[p]]) return start;
+    return start.early !== undefined ? { page: 0, block: start.early, offset: 0 } : start.offset ? start : { ...start, over: true };
   }
   /** Rows of numbers only: the page begins where its own digits do, when those above them are the last ones of the page before. Between letter `a` and the
    *  one above it there may be more than one page of them. */
@@ -924,7 +930,9 @@ export function matchPages(pages: PdfPage[], flow: FlowText[], hints: PaperHints
       // The rows of numbers under the last letters above: those of a caption or of a head stand in the block of the table itself.
       const own = amongNumbers(a, digits, tail, p);
       if (own) return own;
-      if (upper < block) start.early = flow[upper].block;
+      let first = block;
+      while (first > upper && !flow[first - 1].table) first--;
+      if (first < block) start.early = flow[first].block;
     }
     return start;
   }

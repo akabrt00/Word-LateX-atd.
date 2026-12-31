@@ -1572,6 +1572,48 @@ try {
     }
     binary = {}; thesis = was;
   }
+  // An item of nothing but a table has no text among those the pages are found by.
+  step = "an item that is only a table above a page that begins with something else";
+  {
+    const was = thesis; thesis = false; const T = "\\begin{tabular}{ll}Vzorek & Tvrdost\\\\Ocel & 12\\\\Bronz & 7\\end{tabular}\n", S = ["Vzorek Tvrdost", "Ocel 12", "Bronz 7"], HEAD = ["Text nad seznamem prace.", "Prvni polozka seznamu."], LAST = "Posledni odstavec cele prace.";
+    const MED = T.replace("Ocel", "Med"), S2 = ["Vzorek Tvrdost", "Med 12", "Bronz 7"], FIGURE = "\\begin{figure}[t]\n\\centering\n\\includegraphics[width=5cm]{x.png}\n\\caption{Popisek obrazku nahore}\n\\end{figure}\n\n", FIG = "Obrazek 1: Popisek obrazku nahore", BREAK = between => "\n\\end{itemize}\n\n" + between + "\\begin{itemize}\n\\item ";
+    // [name, the item, what stands under the list, the pages of the PDF, the pages of the table and of the last text]
+    for (const [name, item, behind, pages, want, formula] of [
+      ["an appendix", T, "\\appendix\n\\section{Doplnujici podklady}\n", [[...HEAD, ...S], ["A Doplnujici podklady", LAST]], "0,1"],
+      ["an appendix and a table in center", "\\begin{center}\n" + T + "\\end{center}\n", "\\appendix\n\\section{Doplnujici podklady}\n", [[...HEAD, ...S], ["A Doplnujici podklady", LAST]], "0,1"],
+      ["a formula", T, "\\[a+b=c\\]\n\n", [[...HEAD, ...S], ["a + b = c", LAST]], "0,1"],
+      ["a formula, the table under its page as well", T, "\\[a+b=c\\]\n\n", [HEAD, [...S, "a + b = c", LAST]], "1,1"],
+      ["a sentence that begins with a formula", T, "$F$ je sila v ose vzorku.\n\n", [[...HEAD, ...S], ["F je sila v ose vzorku.", LAST]], "0,1"],
+      // What stands above the first text of a page is told apart by the words of the tables and by the lines that are none of theirs.
+      ["a formula above the table opens the page", "Vzorec:\n\\[a+b=c\\]\n\\item " + T, "", [[...HEAD, "Vzorec:"], ["a + b = c", ...S, LAST]], "1,1", 1],
+      ["a formula above the table stays on the first page", "Vzorec:\n\\[a+b=c\\]\n\\item " + T, "", [[...HEAD, "Vzorec:", "a + b = c"], [...S, LAST]], "1,1", 0],
+      ["a formula between two tables", T + "\n\\[a+b=c\\]\n\\item " + T.replace("Ocel", "Med"), "", [HEAD, [...S, "a + b = c", "Vzorek Tvrdost", "Med 12", "Bronz 7", LAST]], "1,1,1", 1],
+      ["a formula between two tables, the first one on the page before", T + "\n\\[a+b=c\\]\n\\item " + T.replace("Ocel", "Med"), "", [[...HEAD, ...S], ["a + b = c", "Vzorek Tvrdost", "Med 12", "Bronz 7", LAST]], "0,1,1", 1],
+      ["a formula of its own item between two tables", T + "\\item \\[a+b=c\\]\n\\item " + T.replace("Ocel", "Med"), "", [HEAD, [...S, "a + b = c", "Vzorek Tvrdost", "Med 12", "Bronz 7", LAST]], "1,1,1", 1],
+      ["a table with a head of two lines and a long formula under it", "\\begin{tabular}{p{2cm}p{2.5cm}}Material a stav & Tvrdost po kaleni\\\\Ocel & 12\\end{tabular}\n", "\\[abcd+efgh+ijkl+mnop+qrst+uvwx+abcd+efgh+ijkl=0\\]\n\n", [HEAD, ["Material Tvrdost", "a stav po kaleni", "Ocel 12", "abcd + efgh + ijkl + mnop + qrst + uvwx + abcd + efgh + ijkl = 0", LAST]], "1,1", 1],
+      ["a table and a formula in one item, the formula opens the page", T + "\n\\[a+b=c\\]\n", "", [[...HEAD, ...S], ["a + b = c", LAST]], "0,1", 1],
+      ["a formula under the list, between two tables", T + "\\end{itemize}\n\n\\[a+b=c\\]\n\n\\begin{itemize}\n\\item " + T.replace("Ocel", "Med"), "", [HEAD, [...S, "a + b = c", "Vzorek Tvrdost", "Med 12", "Bronz 7", LAST]], "1,1,1", 1],
+      ["a formula under the list, the table above it on the page before", T + "\\end{itemize}\n\n\\[a+b=c\\]\n\n\\begin{itemize}\n\\item " + T.replace("Ocel", "Med"), "", [[...HEAD, ...S], ["a + b = c", "Vzorek Tvrdost", "Med 12", "Bronz 7", LAST]], "0,1,1", 1],
+      ["a section, the table on its page", T, "\\appendix\n\\section{Doplnujici podklady}\n", [HEAD, [...S, "A Doplnujici podklady", LAST]], "1,1"],
+      // TeX may put a figure between them on any page.
+      ["a figure between two tables that is on the page before", T + BREAK(FIGURE) + MED, "", [[FIG, ...HEAD], [...S, ...S2, LAST]], "1,1,1"],
+      ["a figure between two tables that is on the next page", T + BREAK(FIGURE) + MED, "", [HEAD, [...S, ...S2, LAST], [FIG]], "1,1,1"],
+      ["a figure under a table and its formula that is on top of the page", T + BREAK("\\[a+b=c\\]\n\n" + FIGURE) + "Dalsi polozka.\n", "", [HEAD, [FIG, ...S, "a + b = c", "Dalsi polozka.", LAST]], "1,1", 1],
+      ["a figure between a formula and the table, on top of the page", "Vzorec:" + BREAK("\\[a+b=c\\]\n\n" + FIGURE) + T, "", [[...HEAD, "Vzorec:"], [FIG, "a + b = c", ...S, LAST]], "1,1", 1],
+      ["a figure on top and a formula of more lines above the table", "Vzorec:" + BREAK(FIGURE + "\\[\\sigma=\\frac{F}{S}\\]\n\n") + T, "", [[...HEAD, "Vzorec:"], [FIG, "F", "sigma =", "S", ...S, LAST]], "1,1", 1],
+      ["the formula on the page before, a figure and the table", "Vzorec:" + BREAK("\\[a+b=c\\]\n\n" + FIGURE) + T, "", [[...HEAD, "Vzorec:", "a + b = c"], [FIG, ...S, LAST]], "1,1", 0],
+      ["the formula on the page before, a figure with a caption of two lines and the table", "Vzorec:" + BREAK("\\[a+b=c\\]\n\n" + FIGURE) + T, "", [[...HEAD, "Vzorec:", "a + b = c"], ["Obrazek 1: Popisek", "obrazku nahore", ...S, LAST]], "1,1", 0],
+      ["the formula on the page before, a figure with letters of its own and the table", "Vzorec:" + BREAK("\\[a+b=c\\]\n\n" + FIGURE) + T, "", [[...HEAD, "Vzorec:", "a + b = c"], ["Cas s", FIG, ...S, LAST]], "1,1", 0],
+      ["a figure on top, the formula above the table on the page before", "Vzorec:" + BREAK(FIGURE + "\\[a+b=c\\]\n\n") + T, "", [[...HEAD, "Vzorec:", "a + b = c"], [FIG, ...S, LAST]], "1,1", 0],
+    ]) {
+      binary = { "build/main.pdf": pdfOf(pages.map((lines, i) => [...lines.map((t, k) => [t, 150 + 15 * k]), [String(i + 1), 800]])) };
+      await open("\\documentclass[a4paper,12pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[czech]{babel}\n\\usepackage{lmodern,graphicx,float}\n\\usepackage{tul-semestralni}\n\\Fakulta{TUL}\n\\begin{document}\n" + HEAD[0] + "\n\n\\begin{itemize}\n\\item " + HEAD[1] + "\n\\item " + item + "\\end{itemize}\n\n" + behind + LAST + "\n\\end{document}\n", "tul-semester");
+      await until(() => now()?.known.length > 1 && blocks.querySelector(".pdf-table-in table"), name + ": the PDF is read"); await settle(400);
+      const at = [...blocks.querySelectorAll(".pdf-table-in table"), para(LAST).dom].map(paperOf); check(papers().length === pages.length && String(at) === want, name + ": " + papers().length + " pages, " + at + ", in the PDF " + want);
+      if (formula !== undefined) check(paperOf(blocks.querySelector(".katex-display .katex-base, .katex-html .katex-base")) === formula, name + ": the formula is on page " + paperOf(blocks.querySelector(".katex-display .katex-base, .katex-html .katex-base")) + ", in the PDF " + formula);
+    }
+    binary = {}; thesis = was;
+  }
   await floatDistances();
   await floatsInItems();
   await freeTables();
